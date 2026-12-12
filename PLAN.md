@@ -17,6 +17,12 @@ tool calling/agents, evals + observability. Stretch: RAG, memory/persistence, hu
 - Website changes: feature branch in personal-website-2.0, draft PR when done.
 - Tooling: uv, ruff, pytest, pyright. Tests use fake LLMs; real-model evals opt-in.
 
+## Public repo (decision: public, with precautions)
+Remote: github.com/dbo-keeganpatton/personal-website-2.0-agent-service (public). Prompts, limits and caps are therefore readable:
+security must not depend on hiding them. Precautions: GitHub secret scanning + push protection ON; `.env` gitignored and tested;
+`tests/test_no_secrets.py` scans tracked files; commits use the GitHub noreply email; API key only in `.env` / Heroku config vars;
+real-model evals never run in CI on fork PRs; the Anthropic balance stays small with auto-reload off.
+
 ## Budget safety (hard requirement: spend must never exceed the prepaid balance)
 Layers, strongest first:
 1. Anthropic Console: prepaid balance, auto-reload OFF, workspace spend limit if available, low-balance alert. (Only true hard cap.)
