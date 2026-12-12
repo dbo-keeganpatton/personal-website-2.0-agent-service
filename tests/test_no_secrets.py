@@ -1,4 +1,4 @@
-"""The repo is PUBLIC. Fail loudly if a tracked file looks like it contains a credential or the owner's private email."""
+"""The repo is PUBLIC. Fail if a tracked file looks like a credential or contains the owner's private email."""
 
 import re
 import subprocess
