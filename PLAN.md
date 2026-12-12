@@ -36,5 +36,5 @@ Each layer gets tests, including "fails closed" cases.
 
 ## Status
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
-- [x] Phase 1 (docs/phase-1.md)
+- [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
 - [ ] Phase 2

@@ -13,4 +13,6 @@ def build_model(name: str, settings: Settings) -> BaseChatModel:
         model_provider="anthropic",
         api_key=settings.anthropic_api_key,
         max_tokens=settings.max_output_tokens,
+        max_retries=1,  # every retry is a billed call
+        timeout=30,
     )

@@ -17,7 +17,8 @@ def main() -> None:
     guard = build_guard_chain(build_model(settings.guard_model, settings).with_structured_output(GuardVerdict))
     answer = build_answer_chain(build_model(settings.agent_model, settings))
     result = run(
-        args.question, guard=guard, answer=answer, context=load_context(Path("knowledge")), settings=settings
+        args.question, guard=guard, answer=answer, context=load_context(Path("knowledge"), settings.max_context_chars),
+        settings=settings,
     )
     print(result.answer)
     print(f"\n[allowed={result.allowed} reason={result.reason!r} est_cost=${result.cost_usd:.5f}]")
