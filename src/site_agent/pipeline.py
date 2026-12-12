@@ -5,10 +5,12 @@ limit is the prepaid balance in the Anthropic Console. The per-call caps below o
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.callbacks import get_usage_metadata_callback
+from langchain_core.messages.ai import UsageMetadata
 from langchain_core.runnables import Runnable
 
 from site_agent.config import Settings
@@ -50,17 +52,17 @@ def run(question: str, *, guard: Runnable, answer: Runnable, context: str, setti
             verdict = guard.invoke({"question": question})
             if verdict is None or verdict.decision != "allow":  # anything but a clear "allow" is a refusal
                 reason = verdict.reason if verdict else "no verdict"
-                return Result(REFUSAL, False, reason, _spend(usage.usage_metadata, question, settings, calls))
+                return Result(REFUSAL, False, reason, estimate_spend(usage.usage_metadata, question, settings, calls))
             calls = 2
             text = answer.invoke({"question": question, "context": context})
-            return Result(text, True, verdict.reason, _spend(usage.usage_metadata, question + context, settings, calls))
+            return Result(text, True, verdict.reason, estimate_spend(usage.usage_metadata, question + context, settings, calls))
         except Exception:
             # The paid call may have happened even though we have no result: record it, then re-raise.
-            log.error("run failed; est cost $%.5f", _spend(usage.usage_metadata, question + context, settings, calls))
+            log.error("run failed; est cost $%.5f", estimate_spend(usage.usage_metadata, question + context, settings, calls))
             raise
 
 
-def _spend(usage_by_model: dict, input_text: str, settings: Settings, calls: int) -> float:
+def estimate_spend(usage_by_model: Mapping[str, UsageMetadata], input_text: str, settings: Settings, calls: int) -> float:
     """Real cost if the callback saw usage, otherwise a worst-case estimate (never silently $0)."""
     if usage_by_model:
         return cost_usd(usage_by_model)

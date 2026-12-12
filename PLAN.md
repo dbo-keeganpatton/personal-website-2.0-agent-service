@@ -26,6 +26,15 @@ Layers, strongest first:
 5. Kill switch env var.
 Each layer gets tests, including "fails closed" cases.
 
+## Graceful degradation (hard requirement)
+Only the chatbot may ever be affected by agent/billing failures; the rest of the site must keep working.
+- Provider errors (balance too low, auth, rate limit, timeout) are caught and returned as a friendly "assistant unavailable,
+  use the contact form" message, never a raw 500/traceback.
+- Circuit breaker: after a billing/auth error, stop calling Anthropic for a few minutes.
+- Hitting the daily cap degrades the same way.
+- Pages never call the agent at render time; only a visitor's chat message does.
+- Log an alert-worthy line on billing errors so the owner knows to top up.
+
 ## Phases (each ends with tests, evals added, and a short `docs/phase-N.md` of what was learned)
 1. **LangChain basics**: chat model, prompts, LCEL, structured output, token/cost accounting. CLI.
 2. **Tools + LangGraph agent**: state, nodes, edges, conditional routing, tool calling over hand-written knowledge.
@@ -37,4 +46,5 @@ Each layer gets tests, including "fails closed" cases.
 ## Status
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
 - [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
-- [ ] Phase 2
+- [x] Phase 2 (docs/phase-2.md)
+- [ ] Phase 3
