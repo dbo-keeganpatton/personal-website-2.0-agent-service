@@ -27,3 +27,7 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+[tool.pytest.ini_options]
+markers = ["eval: hits the real model, costs money; run with `pytest -m eval`"]
+addopts = "-m 'not eval'"

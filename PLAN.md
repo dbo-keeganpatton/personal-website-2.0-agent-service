@@ -36,4 +36,5 @@ Each layer gets tests, including "fails closed" cases.
 
 ## Status
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
-- [ ] Phase 1
+- [x] Phase 1 (docs/phase-1.md)
+- [ ] Phase 2

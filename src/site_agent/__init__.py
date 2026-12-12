@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from site-agent!")
+from site_agent.cli import main
+
+__all__ = ["main"]
