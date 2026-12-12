@@ -12,7 +12,7 @@ tool calling/agents, evals + observability. Stretch: RAG, memory/persistence, hu
   inside Next is the lower-bloat alternative; Python chosen for learning value and docs.)
 - Graph: `guard -> agent (tool loop) -> answer`. Tools: `search_posts`, `get_experience`, `get_projects`, `get_contact_info`.
 - Retrieval: BM25, local embeddings (`fastembed`, bge-small) and hybrid RRF, compared in `evals/retrieval_cases.json`. Default hybrid. Bake the index into the image in phase 5.
-- Persistence: LangGraph checkpointer keyed by session id (SQLite locally; prod store TBD in phase 5).
+- Persistence: LangGraph checkpointer keyed by session id (SQLite locally). The budget ledger MUST move to a persistent store (e.g. Postgres) before deploying: Heroku's filesystem is ephemeral and a restart would reset the daily cap.
 - Observability: local structured logs; LangSmith opt-in via env var.
 - Website changes: feature branch in personal-website-2.0, draft PR when done.
 - Tooling: uv, ruff, pytest, pyright. Tests use fake LLMs; real-model evals opt-in.
@@ -54,4 +54,5 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 - [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
 - [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
 - [x] Phase 3 (docs/phase-3.md). Open: index baking in phase 5
-- [ ] Phase 4
+- [x] Phase 4 (docs/phase-4.md). Open before deploy: persistent ledger (Postgres), per-IP limits, concurrency limit, verify prices
+- [ ] Phase 5

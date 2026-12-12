@@ -1,5 +1,7 @@
 """Agent tools. The docstring of each tool IS the prompt the model reads to decide when to call it."""
 
+import re
+
 from langchain_core.tools import BaseTool, tool
 
 from site_agent.knowledge import KnowledgeBase
@@ -7,7 +9,8 @@ from site_agent.knowledge import KnowledgeBase
 
 def _wrap(text: str) -> str:
     """Mark tool output as data so the model can tell it apart from instructions (mitigation, not a guarantee)."""
-    return f"<knowledge_data>\n{text}\n</knowledge_data>"
+    safe = re.sub(r"</?\s*knowledge_data\s*>", "[tag removed]", text, flags=re.I)  # content must not close our tag
+    return f"<knowledge_data>\n{safe}\n</knowledge_data>"
 
 
 def build_tools(kb: KnowledgeBase) -> list[BaseTool]:

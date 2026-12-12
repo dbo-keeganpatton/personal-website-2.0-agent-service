@@ -10,3 +10,4 @@ dist/
 logs/
 index/
 .cache/
+data/

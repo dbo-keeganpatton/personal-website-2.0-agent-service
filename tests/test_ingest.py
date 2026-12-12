@@ -3,15 +3,14 @@ from pathlib import Path
 import pytest
 
 from site_agent.ingest import (
-    Finding,
     build_docs,
-    find_pii,
     ingest,
     is_reviewed,
     jsx_to_markdown,
     load_reviewed,
     parse_js_array,
 )
+from site_agent.pii import Finding, find_pii
 
 JOBS_TSX = """
 import ScrollReveal from './ScrollReveal'

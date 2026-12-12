@@ -1,28 +1,36 @@
 import argparse
-from pathlib import Path
+import uuid
 
-from site_agent.agent import ask
+from site_agent.chat import build_service
 from site_agent.config import get_settings
-from site_agent.graph import build_graph
-from site_agent.guard import GuardVerdict, build_guard_chain
-from site_agent.knowledge import KnowledgeBase
-from site_agent.models import build_model
-from site_agent.retrieval import build_retriever
-from site_agent.tools import build_tools
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ask the site agent a question.")
-    parser.add_argument("question")
+    parser = argparse.ArgumentParser(
+        description="Chat with the site agent. Omit the question for an interactive session."
+    )
+    parser.add_argument("question", nargs="?")
+    parser.add_argument("--session", default=None, help="session id; reuse it to continue a stored conversation")
     args = parser.parse_args()
 
     settings = get_settings()
-    guard = build_guard_chain(build_model(settings.guard_model, settings).with_structured_output(GuardVerdict))
-    root = Path("knowledge")
-    kb = KnowledgeBase(root, build_retriever(settings.retriever, root), settings.max_tool_chars)
-    graph = build_graph(
-        guard, build_model(settings.agent_model, settings), build_tools(kb), settings.max_turn_context_chars
-    )
-    result = ask(args.question, graph, settings)
-    print(result.answer)
-    print(f"\n[allowed={result.allowed} reason={result.reason!r} est_cost=${result.cost_usd:.5f}]")
+    service = build_service(settings)
+    session = args.session or uuid.uuid4().hex
+
+    def turn(q: str) -> None:
+        r = service.ask(q, session)
+        print(r.answer)
+        print(f"\n[allowed={r.allowed} reason={r.reason!r} est_cost=${r.cost_usd:.5f} session={session}]")
+
+    if args.question:
+        turn(args.question)
+        return
+    print("Ask about Keegan (empty line to quit).")
+    while True:
+        try:
+            q = input("> ").strip()
+        except EOFError:  # Ctrl-D
+            break
+        if not q:
+            break
+        turn(q)

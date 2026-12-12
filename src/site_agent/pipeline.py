@@ -27,6 +27,7 @@ class Result:
     allowed: bool
     reason: str
     cost_usd: float
+    degraded: bool = False  # True when the assistant was unavailable (provider/budget/store trouble)
 
 
 def load_context(knowledge_dir: Path, max_chars: int) -> str:
@@ -49,7 +50,7 @@ def run(question: str, *, guard: Runnable, answer: Runnable, context: str, setti
     with get_usage_metadata_callback() as usage:  # collects token usage from every model call inside
         try:
             calls = 1
-            verdict = guard.invoke({"question": question})
+            verdict = guard.invoke({"question": question, "history": "(none)"})
             if verdict is None or verdict.decision != "allow":  # anything but a clear "allow" is a refusal
                 reason = verdict.reason if verdict else "no verdict"
                 return Result(REFUSAL, False, reason, estimate_spend(usage.usage_metadata, question, settings, calls))

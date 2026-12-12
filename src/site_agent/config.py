@@ -15,6 +15,12 @@ class Settings(BaseSettings):
     max_input_chars: int = 1000
     max_context_chars: int = 20000
     max_tool_chars: int = 2500  # per tool result
+    max_history_turns: int = 6  # user turns of history the agent model sees (older ones stay stored but are not resent)
+    guard_history_messages: int = 4  # recent messages the guard sees, so attacks can't be split across turns
+    session_ttl_hours: float = 24.0
+    max_sessions: int = 500  # caps stored conversations (disk growth / abuse)
+    data_dir: str = "data"  # SQLite files: budget ledger, sessions, checkpoints
+    breaker_seconds: float = 300.0  # how long to stop calling the provider after a billing/auth error
     retriever: str = "hybrid"  # bm25 | embeddings | hybrid (the latter two need `nix develop` on NixOS)
     max_turn_context_chars: int = 30000  # total conversation size the agent may resend in one turn
     max_agent_steps: int = 6
