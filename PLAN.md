@@ -55,4 +55,4 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 - [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
 - [x] Phase 3 (docs/phase-3.md). Open: index baking in phase 5
 - [x] Phase 4 (docs/phase-4.md). Open before deploy: persistent ledger (Postgres), per-IP limits, concurrency limit, verify prices
-- [ ] Phase 5 (in progress: service + Docker + CI done locally; site widget on branch feature/chat-agent in personal-website-2.0, unpushed; deploy unverified. See docs/deploy.md)
+- [~] Phase 5 (docs/phase-5.md): service, Docker, CI, deploy docs done and tested locally; site widget on branch `feature/chat-agent` (unpushed, no PR yet); NOT deployed. Open: owner decisions on dyno type/budget (docs/deploy.md), real-browser check, first deploy.
