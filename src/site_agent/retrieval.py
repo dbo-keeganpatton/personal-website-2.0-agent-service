@@ -5,6 +5,7 @@ Two interchangeable retrievers behind one Protocol so evals can compare them:
   - EmbeddingRetriever:  semantic (vectors from a small local model). Handles synonyms, costs a model download + CPU.
 """
 
+import logging
 import math
 import re
 from collections import Counter
@@ -40,7 +41,7 @@ def load_chunks(root: Path, max_chars: int = 1200) -> list[Chunk]:
         rel = path.relative_to(root)
         if rel.name.lower() == "readme.md":
             continue
-        raw = path.read_text()
+        raw = path.read_text(encoding="utf-8")
         title_m = re.match(r"#\s+(.+)", raw)
         title = title_m.group(1).strip() if title_m else rel.stem
         kind = rel.parts[0] if len(rel.parts) > 1 else rel.stem
@@ -50,7 +51,13 @@ def load_chunks(root: Path, max_chars: int = 1200) -> list[Chunk]:
             section = section.strip()
             if not section:
                 continue
-            heading = section.splitlines()[0].removeprefix("## ").strip() if section.startswith("## ") else ""
+            heading = ""
+            if section.startswith("## "):
+                first, _, section = section.partition("\n")  # the heading moves into the label, not the text
+                heading = first.removeprefix("## ").strip()
+                section = section.strip()
+                if not section:
+                    continue
             label = f"{title} > {heading}" if heading else title
             for piece in _pack(section, max_chars):
                 chunks.append(Chunk(str(rel), kind, label, f"{label}\n{piece}"))
@@ -167,12 +174,18 @@ class HybridRetriever:
         return sorted(scores, key=lambda c: -scores[c])[:k]
 
 
+log = logging.getLogger(__name__)
+
+
 def build_retriever(kind: str, root: Path, max_chunk_chars: int = 1200) -> Retriever:
     chunks = load_chunks(root, max_chunk_chars)
     if kind == "bm25":
         return BM25Retriever(chunks)
-    if kind == "embeddings":
-        return EmbeddingRetriever(chunks, cache_dir=Path(".cache/fastembed"))
-    if kind == "hybrid":
-        return HybridRetriever([BM25Retriever(chunks), EmbeddingRetriever(chunks, cache_dir=Path(".cache/fastembed"))])
-    raise ValueError(f"unknown retriever {kind!r} (expected 'bm25', 'embeddings' or 'hybrid')")
+    if kind not in ("embeddings", "hybrid"):
+        raise ValueError(f"unknown retriever {kind!r} (expected 'bm25', 'embeddings' or 'hybrid')")
+    try:
+        emb = EmbeddingRetriever(chunks, cache_dir=Path(".cache/fastembed"))
+    except (ImportError, OSError) as e:  # e.g. NixOS outside `nix develop`: no libstdc++ for onnxruntime
+        log.warning("embeddings unavailable (%s); falling back to BM25", e)
+        return BM25Retriever(chunks)
+    return emb if kind == "embeddings" else HybridRetriever([BM25Retriever(chunks), emb])

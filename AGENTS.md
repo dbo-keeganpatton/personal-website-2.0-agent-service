@@ -1,5 +1,5 @@
 # AGENTS.md
-Python 3.13, uv, LangChain/LangGraph, pytest, ruff, pyright. Layout: `src/site_agent/`, `tests/`, `evals/` (data/notes), `knowledge/`; real-model evals live in `tests/` marked `eval` (`uv run pytest -m eval`, costs money).
+Python 3.13, uv, LangChain/LangGraph, pytest, ruff, pyright. Layout: `src/site_agent/`, `tests/`, `evals/` (data/notes), `knowledge/`; opt-in evals live in `tests/` marked `eval` (`uv run pytest -m eval`: real-model ones cost money; the embeddings one needs a model download).
 Checks (must pass): `nix run nixpkgs#ruff -- check . && uv run pyright && uv run pytest`. (The PyPI ruff binary will not run on NixOS, so use the nix one.)
 Embeddings (`RETRIEVER=hybrid|embeddings`, retrieval evals) need native libs: on NixOS run them inside `nix develop`. Re-generate knowledge with `uv run site-agent-ingest <site repo>` (read-only on the site).
 Rules: tests use fake LLMs, never the network; real-model evals are opt-in. Never commit `.env`.

@@ -19,12 +19,15 @@ class KnowledgeBase:
 
     def _docs(self, subdir: str, summary_only: bool = False) -> str:
         files = sorted((self.root / subdir).glob("*.md"))
-        texts = [f.read_text().split("\n## ", 1)[0] if summary_only else f.read_text() for f in files]
+        texts = [
+            f.read_text(encoding="utf-8").split("\n## ", 1)[0] if summary_only else f.read_text(encoding="utf-8")
+            for f in files
+        ]
         return self._clip("\n\n".join(t.strip() for t in texts)) if texts else NOT_FOUND
 
     def _file(self, name: str) -> str:
         path = self.root / name
-        return self._clip(path.read_text()) if path.is_file() else NOT_FOUND
+        return self._clip(path.read_text(encoding="utf-8")) if path.is_file() else NOT_FOUND
 
     def about(self) -> str:
         return self._file("about.md")
@@ -39,8 +42,14 @@ class KnowledgeBase:
         """One summary per project (everything before its first `##` section). Details come from `search`."""
         return self._docs("projects", summary_only=True)
 
-    def search(self, query: str, k: int = 4) -> str:
-        chunks = self.retriever.search(query, k)
-        if not chunks:
-            return "No matching content."
-        return self._clip("\n\n".join(f"[{c.kind}: {c.source}]\n{c.text}" for c in chunks))
+    def search(self, query: str, k: int = 3) -> str:
+        """Top-k chunks, added whole until the size budget is used (never cut a chunk mid-sentence)."""
+        parts: list[str] = []
+        used = 0
+        for c in self.retriever.search(query, k):
+            part = f"[{c.kind}: {c.source}]\n{c.text}"
+            if parts and used + len(part) > self.max_chars:
+                break
+            parts.append(part)
+            used += len(part) + 2
+        return self._clip("\n\n".join(parts)) if parts else "No matching content."

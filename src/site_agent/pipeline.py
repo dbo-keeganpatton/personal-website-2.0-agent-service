@@ -32,7 +32,7 @@ class Result:
 def load_context(knowledge_dir: Path, max_chars: int) -> str:
     """Concatenate knowledge/*.md (except README.md). Fails closed if over the size cap: input cost must be bounded."""
     files = [f for f in sorted(knowledge_dir.glob("*.md")) if f.name.lower() != "readme.md"]
-    text = "\n\n".join(f.read_text() for f in files) or "(no information available)"
+    text = "\n\n".join(f.read_text(encoding="utf-8") for f in files) or "(no information available)"
     if len(text) > max_chars:
         raise ValueError(f"knowledge context is {len(text)} chars, over the {max_chars} cap")
     return text

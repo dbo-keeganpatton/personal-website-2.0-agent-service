@@ -1,0 +1,18 @@
+# Soft-PII findings the OWNER has reviewed and judged harmless. Format: path | rule | substring of the finding's context.
+# Anything not listed here is printed as UNREVIEWED by `site-agent-ingest` (and fails `--strict`).
+
+# Fictional skate-shop game described in the "Development Factory" post (rent, kids are game concepts, not the author's).
+posts/development-factory.md | income/salary | rent
+posts/development-factory.md | family | kids who do
+posts/development-factory.md | family | kid's orange beanie
+
+# "GoQuery.zip" is a file name.
+projects/goquery.md | obfuscated contact | GoQuery.zip
+
+# Idiom ("the list lives in a claustrophobic space"), not a residence.
+posts/honda-afford.md | location | lives in the kind of
+
+# "half of what I paid for the car": a ratio, no amount stated.
+posts/honda-afford.md | income/salary | what I paid
+
+# NOT acknowledged on purpose (owner decision pending): honda-afford.md says "about $300 to my name" (personal finances).

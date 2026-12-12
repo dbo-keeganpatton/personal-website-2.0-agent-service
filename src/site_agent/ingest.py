@@ -10,6 +10,7 @@ Output layout (all generated, safe to delete and regenerate):
 import html
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,13 +48,18 @@ class _Scanner:
         self.i += 1
 
     def string(self) -> str:
-        quote = self.s[self.i]
+        self.ws()
+        quote = self.s[self.i] if self.i < len(self.s) else ""
+        if quote not in ("'", '"'):
+            raise ValueError(f"expected a string literal at offset {self.i}, found {self.s[self.i : self.i + 20]!r}")
         self.i += 1
         out: list[str] = []
         while self.i < len(self.s):
             c = self.s[self.i]
             if c == "\\":
-                nxt = self.s[self.i + 1]
+                nxt = self.s[self.i + 1] if self.i + 1 < len(self.s) else ""
+                if not nxt or nxt in "ux0123456789":
+                    raise ValueError(f"unsupported escape sequence at offset {self.i}")
                 out.append({"n": "\n", "t": "\t"}.get(nxt, nxt))
                 self.i += 2
             elif c == quote:
@@ -78,8 +84,7 @@ class _Scanner:
             items: list[object] = []
             while self.peek() != "]":
                 items.append(self.value())
-                if self.peek() == ",":
-                    self.i += 1
+                self._comma_or("]")
             self.i += 1
             return items
         if c == "{":
@@ -89,7 +94,9 @@ class _Scanner:
             raise ValueError(f"unsupported JS syntax at offset {self.i}: {self.s[self.i : self.i + 30]!r}")
         self.i = m.end()
         literals: dict[str, object] = {"null": None, "true": True, "false": False}
-        return literals[m.group()] if m.group() in literals else float(m.group())
+        if m.group() in literals:
+            return literals[m.group()]
+        return float(m.group()) if "." in m.group() else int(m.group())
 
     def obj(self) -> dict[str, object]:
         self.expect("{")
@@ -105,15 +112,21 @@ class _Scanner:
                 key, self.i = m.group(), m.end()
             self.expect(":")
             out[key] = self.value()
-            if self.peek() == ",":
-                self.i += 1
+            self._comma_or("}")
         self.i += 1
         return out
+
+    def _comma_or(self, closer: str) -> None:
+        """Between items we need a comma or the closing bracket; anything else is a syntax we don't understand."""
+        if self.peek() == ",":
+            self.i += 1
+        elif self.peek() != closer:
+            raise ValueError(f"expected ',' or {closer!r} at offset {self.i}, found {self.s[self.i : self.i + 20]!r}")
 
 
 def parse_js_array(src: str, var: str) -> list[dict[str, object]]:
     """Find `const <var> ... = [ {...}, ... ]` and return the objects."""
-    m = re.search(rf"const\s+{re.escape(var)}\b[^=]*=\s*\[", src)
+    m = re.search(rf"^[ \t]*(?:export\s+)?const\s+{re.escape(var)}\b[^=]*=\s*\[", src, flags=re.M)
     if not m:
         raise ValueError(f"could not find `const {var} = [` in source")
     value = _Scanner(src, m.end() - 1).value()
@@ -138,14 +151,20 @@ def jsx_to_markdown(src: str) -> tuple[str, str]:
     body = src.split("return (", 1)[1].rsplit(")", 1)[0]  # drop the function's closing `)` and `}`
     body = re.sub(r"\{/\*.*?\*/\}", "", body, flags=re.S)
     body = re.sub(r"<iframe\b.*?(?:/>|</iframe>)", "", body, flags=re.S)
-    body = re.sub(r"<a\b.*?</a>", "", body, flags=re.S)  # buttons/links ("View on GitHub"): not content
+    for para in re.findall(r"<p\b[^>]*>(.*?)</p>", body, flags=re.S):
+        if re.search(r"<a\b", para):
+            raise ValueError("inline link inside a paragraph: its text would be lost; extend jsx_to_markdown")
+    body = re.sub(r"<a\b.*?</a>", "", body, flags=re.S)  # standalone CTA buttons ("View on GitHub"): not content
+    body = re.sub(r"<br\s*/?>", "\x00", body)
     body = re.sub(r'<img\b[^>]*?alt="([^"]*)"[^>]*/>', "\x00(Image: \\1)\x00", body, flags=re.S)
+    if len(re.findall(r"<h2\b", body)) > 1:
+        raise ValueError("more than one <h2> in a component; extend jsx_to_markdown")
     title_m = re.search(r"<h2\b[^>]*>(.*?)</h2>", body, flags=re.S)
     title = " ".join(html.unescape(title_m.group(1)).split()) if title_m else ""
     body = re.sub(r"<h2\b.*?</h2>", "", body, flags=re.S)
     body = re.sub(r"<h3\b[^>]*>(.*?)</h3>", "\x00## \\1\x00", body, flags=re.S)
     body = re.sub(r"<li\b[^>]*>(.*?)</li>", "\x00- \\1\x00", body, flags=re.S)
-    body = re.sub(r"</?(?:p|div|ol|ul|hr|section)\b[^>]*>", "\x00", body)
+    body = re.sub(r"</?(?:p|div|ol|ul|hr|section|h[1-6]|blockquote|table|tr|td|th|pre)\b[^>]*>", "\x00", body)
     body = re.sub(r"</?>", "\x00", body)  # fragments <> </>
     body = re.sub(r"<[^>]+>", "", body)  # remaining inline tags (span, strong, ...): keep their text
     if re.search(r"[{}]", body):
@@ -171,17 +190,26 @@ class Finding:
 
 
 _HARD = {
-    "email": re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),
-    "phone": re.compile(r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)"),
+    "email": re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}"),  # a letters-only TLD, so `react@18.2.0` is not an email
+    "phone": re.compile(r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)"),
     "street address": re.compile(
-        r"\b\d{1,5}\s+(?:[A-Z][\w.]*\s+){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Ct|Court|Way)\b"
+        r"\b\d{1,5}\s+(?:[A-Za-z][\w.]*\s+){1,3}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|"
+        r"Way|Cir|Circle|Pkwy|Parkway|Trl|Trail|Hwy|Highway|Pl|Place)\b\.?",
+        re.I,
     ),
+    "po box": re.compile(r"\bP\.?\s?O\.?\s?Box\s+\d+", re.I),
 }
 _SOFT = {
-    "income/salary": re.compile(r"\b(?:salary|income|wages?|paycheck|net worth|earn(?:s|ed|ing)?)\b", re.I),
+    "obfuscated contact": re.compile(r"\[at\]|\(at\)|\bat\b[^.\n]{1,30}\bdot\b|\bzip\b|\b[A-Z]{2}\s\d{5}\b", re.I),
+    "income/salary": re.compile(
+        r"\b(?:salary|income|wages?|paycheck|net worth|earn(?:s|ed|ing)?|compensation|bonus|mortgage|rent|"
+        r"six figures|\d+k a year|\d+k/yr|raise|paid)\b",
+        re.I,
+    ),
     "family": re.compile(
         r"\b(?:wife|husband|spouse|girlfriend|boyfriend|fianc[ée]e?|married|son|daughter|kids?|children|"
-        r"mother|father|mom|dad|parents?|brother|sister|family)\b",
+        r"mother|father|mom|dad|parents?|brother|sister|family|partner|grand(?:ma|pa|mother|father)|uncle|aunt|cousin|"
+        r"niece|nephew|baby|pregnan\w*)\b",
         re.I,
     ),
     "dollar amount": re.compile(r"\$\s?\d"),
@@ -217,10 +245,17 @@ def _fm(raw: str) -> tuple[dict[str, object], str]:
     return meta, m.group(2).strip()
 
 
+def _add(docs: dict[str, str], path: str, text: str) -> None:
+    """Add a doc, refusing empty slugs (`projects/.md`) and silent overwrites from duplicate slugs."""
+    if path.rsplit("/", 1)[-1] in (".md", "") or path in docs:
+        raise ValueError(f"bad or duplicate knowledge path {path!r}")
+    docs[path] = text
+
+
 def build_docs(site: Path) -> dict[str, str]:
     """Return {relative path: markdown} for the whole knowledge base."""
     docs: dict[str, str] = {}
-    sidebar = (site / "components/Sidebar.tsx").read_text()
+    sidebar = (site / "components/Sidebar.tsx").read_text(encoding="utf-8")
 
     bio_m = re.search(r"\{/\* ── Bio.*?<p\b[^>]*>(.*?)</p>", sidebar, flags=re.S)
     if not bio_m:
@@ -238,69 +273,114 @@ def build_docs(site: Path) -> dict[str, str]:
         f"- GitHub: {github.group(1)}\n- LinkedIn: {linkedin.group(1)}\n- Blog: {SITE_URL}/blog\n"
     )
 
-    for job in parse_js_array((site / "components/Jobs.tsx").read_text(), "jobs"):
+    for job in parse_js_array((site / "components/Jobs.tsx").read_text(encoding="utf-8"), "jobs"):
         _require(job, "start", "company", "role", "description", "tech")
         end = job.get("end") or "Present"
         head = f"{job['role']} at {job['company']} ({job['start']} - {end})"
         tech = ", ".join(job["tech"])  # type: ignore[arg-type]
-        docs[f"experience/{job['start']}-{slugify(str(job['company']))}-{slugify(str(job['role']))}.md"] = (
-            f"# {head}\n\n{job['description']}\n\nTechnologies: {tech}\n"
-        )
+        slug = slugify(f"{job['start']}-{job['company']}-{job['role']}")
+        _add(docs, f"experience/{slug}.md", f"# {head}\n\n{job['description']}\n\nTechnologies: {tech}\n")
 
-    projects = parse_js_array((site / "components/Projects.tsx").read_text(), "projects")
+    projects = parse_js_array((site / "components/Projects.tsx").read_text(encoding="utf-8"), "projects")
     for p in projects:
         _require(p, "id", "name", "category", "description", "tech")
         pid = int(p["id"])  # type: ignore[call-overload]
-        modal_title, modal = jsx_to_markdown((site / f"components/Project{pid}.tsx").read_text())
+        modal_title, modal = jsx_to_markdown((site / f"components/Project{pid}.tsx").read_text(encoding="utf-8"))
         parts = [f"# {p['name']}", f"Category: {p['category']}"]
         if modal_title and modal_title != p["name"]:
             parts.append(f"Also called: {modal_title}")
         parts += [str(p["description"]), f"Technologies: {', '.join(p['tech'])}"]  # type: ignore[arg-type]
         if p.get("link"):
             parts.append(f"Link: {p['link']}")
-        docs[f"projects/{slugify(str(p['name']))}.md"] = "\n\n".join(parts) + "\n\n" + modal + "\n"
+        _add(docs, f"projects/{slugify(str(p['name']))}.md", "\n\n".join(parts) + "\n\n" + modal + "\n")
 
     for post in sorted((site / "posts").glob("*.md")):
-        meta, body = _fm(post.read_text())
+        meta, body = _fm(post.read_text(encoding="utf-8"))
+        if str(meta.get("draft", "")).lower() == "true":
+            continue  # the site has no draft concept today; this is future-proofing against leaking unpublished posts
         body = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"(Image: \1)", body)  # keep alt text, drop paths
         tags = ", ".join(meta.get("tags", []))  # type: ignore[arg-type]
-        docs[f"posts/{post.stem}.md"] = (
-            f"# {meta['title']}\n\nBlog post, published {meta['date']}. Tags: {tags}\n\n{body}\n"
+        title = meta.get("title") or post.stem  # same fallback as the site
+        _add(
+            docs,
+            f"posts/{slugify(post.stem)}.md",
+            f"# {title}\n\nBlog post, published {meta.get('date', '')}. Tags: {tags}\n\n{body}\n",
         )
     return docs
 
 
-def ingest(site: Path, out: Path) -> list[tuple[str, Finding]]:
-    """Write knowledge docs to `out`. Raises (writing nothing) on blocking PII. Returns review findings."""
+REVIEWED_PATH = Path("evals/pii_reviewed.txt")
+
+
+def load_reviewed(path: Path = REVIEWED_PATH) -> set[tuple[str, str, str]]:
+    """Owner-acknowledged soft findings, one per line: `path | rule | snippet substring`. `#` starts a comment."""
+    if not path.is_file():
+        return set()
+    rows = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    parts = [tuple(p.strip() for p in row.split("|")) for row in rows if row]
+    bad = [p for p in parts if len(p) != 3]
+    if bad:
+        raise ValueError(f"{path}: expected `path | rule | substring`, got {bad}")
+    return set(parts)  # type: ignore[arg-type]
+
+
+def is_reviewed(path: str, f: Finding, reviewed: set[tuple[str, str, str]]) -> bool:
+    return any(p == path and r == f.rule and s.lower() in f.snippet.lower() for p, r, s in reviewed)
+
+
+def ingest(site: Path, out: Path, reviewed: set[tuple[str, str, str]] | None = None) -> list[tuple[str, Finding]]:
+    """Write knowledge docs to `out`. Raises (writing nothing) on blocking PII. Returns UNREVIEWED soft findings."""
     docs = build_docs(site)
+    reviewed = reviewed or set()
     review: list[tuple[str, Finding]] = []
     for path, text in docs.items():
         for f in find_pii(text):
             if f.level == "block":
                 raise ValueError(f"blocking PII ({f.rule}) in {path}: {f.snippet!r}. Nothing was written.")
-            review.append((path, f))
+            if not is_reviewed(path, f, reviewed):
+                review.append((path, f))
     out.mkdir(parents=True, exist_ok=True)
-    for name in GENERATED:  # only remove what we generate; never touch README.md or anything else
-        target = out / name
-        shutil.rmtree(target) if target.is_dir() else target.unlink(missing_ok=True)
-    for path, text in docs.items():
-        dest = out / path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text)
+    staging = Path(
+        tempfile.mkdtemp(prefix=".ingest-", dir=out)
+    )  # render fully first so a failure never leaves a half-empty KB
+    try:
+        for path, text in docs.items():
+            dest = staging / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+        for name in GENERATED:  # only replace what we generate; never touch README.md or anything else
+            target = out / name
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.is_dir():
+                shutil.rmtree(target)
+            if (staging / name).exists():
+                shutil.move(staging / name, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return review
 
 
 def main() -> None:
     import argparse
+    import sys
 
     parser = argparse.ArgumentParser(
         description="Extract the personal site's content into knowledge/ (read-only on the site)."
     )
     parser.add_argument("site_dir", type=Path)
     parser.add_argument("--out", type=Path, default=Path("knowledge"))
+    parser.add_argument(
+        "--strict", action="store_true", help="exit 1 if any soft PII finding is not in evals/pii_reviewed.txt"
+    )
     args = parser.parse_args()
-    review = ingest(args.site_dir, args.out)
+    review = ingest(args.site_dir, args.out, load_reviewed())
     print(f"wrote knowledge to {args.out}/")
     for path, f in review:
-        print(f"  REVIEW [{f.rule}] {path}: ...{f.snippet}...")
-    print(f"{len(review)} item(s) to review: the agent may repeat anything written to knowledge/.")
+        print(f"  UNREVIEWED [{f.rule}] {path}: ...{f.snippet}...")
+    print(f"{len(review)} unreviewed item(s): the agent may repeat anything written to knowledge/.")
+    print(
+        f"Acknowledge false positives in {REVIEWED_PATH} (`path | rule | substring`); edit the site to fix real ones."
+    )
+    if args.strict and review:
+        sys.exit(1)

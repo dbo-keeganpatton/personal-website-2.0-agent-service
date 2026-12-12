@@ -190,3 +190,13 @@ def test_real_usage_is_used_when_recorded(kb: KnowledgeBase, settings: Settings)
 def test_missing_usage_charges_whole_turn_ceiling(kb: KnowledgeBase, settings: Settings) -> None:
     graph = build_graph(guard("allow"), ScriptedModel(messages=iter([AIMessage("hi")])), build_tools(kb))
     assert ask("hello", graph, settings).cost_usd > 0.05  # ceiling for a 6-step turn, far above one call
+
+
+def test_search_never_cuts_a_chunk_mid_text(tmp_path: Path) -> None:
+    (tmp_path / "posts").mkdir()
+    for i in range(3):
+        (tmp_path / "posts" / f"p{i}.md").write_text(f"# Post {i}\n\nwrench " + f"word{i} " * 150)
+    kb = KnowledgeBase(tmp_path, build_retriever("bm25", tmp_path), max_chars=2000)
+    result = kb.search("wrench")
+    assert "[truncated]" not in result and len(result) <= 2000
+    assert result.count("[posts:") == 2  # a third whole chunk did not fit, so it was dropped, not sliced

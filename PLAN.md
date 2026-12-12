@@ -47,5 +47,5 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
 - [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
 - [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
-- [x] Phase 3 (docs/phase-3.md). Open: owner review of soft-PII findings in knowledge/; index baking in phase 5
+- [x] Phase 3 (docs/phase-3.md). Open: owner decision on the "$300 to my name" line (see docs/phase-3.md); index baking in phase 5
 - [ ] Phase 4
