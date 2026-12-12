@@ -11,13 +11,12 @@ from langgraph.graph.state import CompiledStateGraph
 
 from site_agent.config import Settings
 from site_agent.cost import PROMPT_OVERHEAD_CHARS, cost_usd, worst_case_cost_usd, worst_case_turn_cost_usd
-from site_agent.graph import message_text
+from site_agent.graph import STEP_LIMIT_MESSAGE, message_text
+from site_agent.models import MAX_RETRIES
 from site_agent.pii import OUTPUT_BLOCKED_MESSAGE
 from site_agent.pipeline import REFUSAL, Result
 
 log = logging.getLogger(__name__)
-
-STEP_LIMIT_MESSAGE = "Sorry, I couldn't work that out. Please try a simpler question or use the contact form."
 
 
 class TurnFailed(Exception):
@@ -30,8 +29,9 @@ class TurnFailed(Exception):
 
 
 def recursion_limit(settings: Settings) -> int:
-    """Graph steps for at most N agent calls: guard + N agent + (N-1) tool rounds + filter = 2N + 1; call N+1 raises."""
-    return 2 * settings.max_agent_steps + 1
+    """A loose BACKSTOP only. The real step limit is counted in `agent_node` (see graph.py): LangGraph raises when the
+    step count REACHES this number, so using it as the limit threw away the answer of a turn needing exactly N calls."""
+    return 4 * settings.max_agent_steps + 10
 
 
 def turn_ceiling(settings: Settings) -> float:
@@ -42,8 +42,9 @@ def turn_ceiling(settings: Settings) -> float:
 
 
 def per_call_ceiling(settings: Settings) -> float:
-    """Estimated upper bound on ONE agent-model call: the most that can be in flight, unrecorded, when a turn fails."""
-    return worst_case_cost_usd(settings.max_turn_context_chars + PROMPT_OVERHEAD_CHARS, settings.max_output_tokens, 1)
+    """Estimated upper bound on the unrecorded call(s) in flight when a turn fails: one call plus its retries."""
+    one = worst_case_cost_usd(settings.max_turn_context_chars + PROMPT_OVERHEAD_CHARS, settings.max_output_tokens, 1)
+    return one * (MAX_RETRIES + 1)  # a timed-out attempt may still have been billed before the retry
 
 
 def precheck(question: str, settings: Settings) -> Result | None:
@@ -72,6 +73,8 @@ def ask(question: str, graph: CompiledStateGraph, settings: Settings, session_id
             out = graph.invoke({"messages": [HumanMessage(question)]}, config)  # type: ignore[arg-type]
             cost = _recorded_or_ceiling(usage.usage_metadata, settings)
             answer = message_text(out["messages"][-1]).strip() or STEP_LIMIT_MESSAGE
+            if out.get("limited"):
+                return Result(STEP_LIMIT_MESSAGE, False, out["limited"], cost)
             if out.get("blocked"):
                 return Result(OUTPUT_BLOCKED_MESSAGE, False, "output filter", cost)
             return Result(answer, bool(out["allowed"]), out["reason"], cost)

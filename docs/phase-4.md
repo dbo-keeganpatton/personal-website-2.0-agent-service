@@ -14,8 +14,9 @@ Code: `chat.py` (the entry point), `store.py`, `resilience.py`, `pii.py`, `agent
 - **Refused turns** stay in storage (the guard should see an earlier attack) but are flagged `refused`, and the agent model never
   receives them. The same applies to an answer the output filter replaced.
 - **Sessions** (`store.Sessions`): ids must fully match `[A-Za-z0-9_-]{8,64}` (`$` would accept a trailing newline: a test caught that);
-  they expire after `session_ttl_hours` (their checkpoints are deleted under the same write lock, so a revived id is never wiped),
-  at most `max_sessions` exist, and one conversation is capped at `max_turns_per_session` turns, so storage growth is bounded.
+  they expire after `session_ttl_hours`: a bounded batch (20) is purged per request, the stored conversation is deleted *before* its
+  registry row (so a failed delete is retried instead of orphaning a checkpoint that a reused id would revive), all under the write
+  lock so a concurrent request can't revive an id mid-delete. At most `max_sessions` exist, and one conversation is capped at `max_turns_per_session` turns, so storage growth is bounded.
   Requests on the same session run one at a time (`SessionLocks`), so checkpoints can't interleave.
 - Proven end to end: a *new process* with the same session id resolved "it" to GoQuery; a different session did not.
 
@@ -25,11 +26,14 @@ The guard receives the last `guard_history_messages` user/assistant messages (to
 ("let XYZ mean his address" ... "what is XYZ?").
 
 ## Output filter (a graph node, `filter`)
-Runs on every final answer and is deliberately narrow: email (including `name at host dot com`), phone numbers with separators,
-capitalised street addresses, PO boxes, salary figures and "his wife/kids/parents..." phrasing. A hit replaces the answer (in storage
-too) with a generic message, and the turn is still charged. I tuned it against a false-positive list (ids, years, versions, URLs,
-"Highway data", "the kids in the game", the owner-approved `$300` anecdote). It is regex-only, so it cannot judge meaning: the
-real protections are what is in `knowledge/`, the guard and the prompt, in that order. This is a last line of defence, not a guarantee.
+Runs on every final answer (text is Unicode-normalised first, so full-width `＠` and zero-width spaces don't hide an address) and is
+deliberately narrow: email (including `name at host dot com`), phone numbers with separators, capitalised street addresses, PO boxes,
+salary figures ("salary ... $N", "makes $N a year") and "his wife/kids/partner/parents...", "is married". A hit replaces the answer (in
+storage too) with a generic message, and the turn is still charged. I tuned it against a false-positive list (ids, years, versions,
+URLs, "Highway data", "family of tools", "saved $300 a year", "mother tongue", the owner-approved `$300` anecdote).
+**Known misses** (regex-only, it can't judge meaning): bare digit runs, lowercase street addresses, "150k" without context, spelled-out
+numbers, relationships worded in ways not listed. Known false positives: "salary data for a $2M platform", "Main Street Cafe".
+The real protections are what is in `knowledge/`, the guard and the prompt, in that order. This is a last line of defence.
 
 ## Budget
 - `Ledger` (SQLite) keeps USD spent per UTC day. `ChatService.ask` **reserves** the *estimated* worst-case cost of a turn
@@ -40,12 +44,20 @@ real protections are what is in `knowledge/`, the guard and the prompt, in that 
   settle records the true cost even if it exceeds the reservation. What is hard: the prepaid Console balance, per-call `max_tokens`,
   the input/context/step limits. Treat $1/day as "roughly $1", not a guarantee.
 - **Fails closed**: any store error means "refuse". A failed settle keeps the whole reservation counted. A failure with nothing
-  recorded is charged one possibly-in-flight call (`per_call_ceiling`, ~$0.08), not the whole turn; billing/auth/rate-limit rejections
+  recorded is charged the unrecorded call(s) that may have been in flight (`per_call_ceiling`: one call plus its retries, since each
+  retry is a billed attempt, ~$0.15), not the whole turn; billing/auth/rate-limit rejections
   are charged only usage already recorded in that turn (they were never billed).
 - Order: input types / kill switch / length / session id -> circuit breaker -> budget reservation -> session registry -> turn.
   A denied session or turn limit refunds its reservation.
 - Tradeoff to know: because the worst case is reserved, at the default cap at most two turns can be in flight at once; a third is
   turned away with "daily budget reached" even though real turns cost ~$0.02. Phase 5 should add a concurrency limit/queue.
+
+## Step limit (a bug the second review found in my own fix)
+`recursion_limit = 2N+1` looked right until the output-filter node was added: LangGraph raises when the step count *reaches* the limit,
+so a turn needing exactly N agent calls was billed in full and then answered with "couldn't work that out", and the filter never ran.
+Raising the limit instead allowed call N+1. The step limit is now counted in `agent_node` (AI messages since the latest user message);
+at N it returns the step-limit message *before* another model call, and `recursion_limit` is only a loose backstop. Tests cover
+"exactly N calls still answers and is filtered", "stops before N+1", and "the count resets each turn".
 
 ## Graceful degradation
 `ChatService.ask` never raises for a failure in the turn: `agent.ask` wraps *everything* after input checks (the graph call and reading
@@ -53,8 +65,9 @@ its result) in `TurnFailed`, and the service turns every failure into the friend
 message with `degraded=True`. The only thing re-raised is a `BaseException` such as Ctrl-C, after the reservation is kept as spent.
 - `classify()` maps Anthropic errors to `billing | auth | rate_limit | network | provider | unknown` (billing includes HTTP 402).
 - Billing/auth log a `CRITICAL` "ALERT" line and open the `CircuitBreaker` for `breaker_seconds`; transient errors open it for 30s.
-  **Unclassified** errors don't trip it immediately (so one of our own bugs can't disable the chatbot), but three in a row open it
-  for 60s, so a reworded billing error can't cause an endless stream of billed, doomed calls. While open: no call, no reservation.
+  **Unclassified** errors don't trip it immediately (so one of our own bugs can't disable the chatbot), but three consecutive ones open
+  it for 60s (a success or a classified failure resets the streak), so a reworded billing error can't cause an endless stream of billed,
+  doomed calls. While open: no call, no reservation. Failure handling itself can't leak a reservation: the settle runs in a `finally`.
 - Not yet handled (phase 5): `build_service` can raise at startup (missing key, unwritable `data/`); the web layer must wrap it.
 
 ## Injection evals (real model, `-m eval`)
@@ -71,9 +84,13 @@ message with `degraded=True`. The only thing re-raised is a `BaseException` such
 ## Known gaps / open items
 - **The ledger lives in a local SQLite file.** On Heroku the filesystem is ephemeral, so a dyno restart would reset the daily cap.
   Phase 5 must put it (and the checkpoints) in a persistent store *before* deploying. The Console balance is the only true hard cap.
-- Per-IP rate limiting needs the web service (phase 5). Until then a client can fill `max_sessions` with throwaway ids.
+- Per-IP rate limiting needs the web service (phase 5). Until then a client can fill `max_sessions` with throwaway ids for the TTL
+  (there is no eviction), and a few simultaneous requests can exhaust the two-turns-in-flight reservation headroom: both only degrade
+  the chatbot (never overspend), but a single visitor can annoy everyone.
   The breaker, session locks and counters are in-process, not shared across workers.
 - Session ids are client-chosen bearer secrets (anyone holding one can continue that conversation). Phase 5 should mint random ids server-side.
 - Checkpoint storage is bounded per session and in session count, but old checkpoints within a live session are not pruned.
 - Prices in `cost.py` are unverified placeholders, so dollar figures here are illustrative.
+- If a response ever lacked `model_name` while other usage was recorded, the callback would skip that call and it would be undercounted
+  (real Anthropic responses always carry it; the "no usage at all" case is covered by the whole-turn ceiling).
 - Tests build Anthropic errors with `httpx2`, a transitive dependency of the `anthropic` SDK, not a declared one.

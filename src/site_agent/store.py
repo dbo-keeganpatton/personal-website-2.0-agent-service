@@ -111,6 +111,7 @@ class ThreadDeleter(Protocol):
     def delete_thread(self, thread_id: str) -> None: ...
 
 
+PURGE_BATCH = 20
 TouchStatus = Literal["ok", "too_many_sessions", "turn_limit"]
 
 
@@ -145,16 +146,24 @@ class Sessions:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     cutoff = now - ttl_seconds
-                    expired = [r[0] for r in db.execute("SELECT id FROM sessions WHERE last_seen < ?", (cutoff,))]
-                    db.execute("DELETE FROM sessions WHERE last_seen < ?", (cutoff,))
-                    # Delete stored conversations while we still hold the write lock, so a concurrent request can't
-                    # revive one of these ids and then have its fresh conversation wiped.
+                    # Purge a bounded batch per call so the write lock is never held for long; the rest go next time.
+                    expired = [
+                        r[0]
+                        for r in db.execute(
+                            "SELECT id FROM sessions WHERE last_seen < ? ORDER BY last_seen LIMIT ?",
+                            (cutoff, PURGE_BATCH),
+                        )
+                    ]
                     for sid in expired:
-                        if checkpointer:
-                            try:
+                        # Delete the stored conversation first and the registry row only if that worked, so a failure
+                        # leaves the row to retry instead of orphaning a checkpoint that a reused id would revive.
+                        # Done while holding the write lock so a concurrent request can't revive the id mid-delete.
+                        try:
+                            if checkpointer:
                                 checkpointer.delete_thread(sid)
-                            except Exception:
-                                log.warning("could not delete checkpoints for expired session %s", sid, exc_info=True)
+                            db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+                        except Exception:
+                            log.warning("could not delete checkpoints for expired session %s", sid, exc_info=True)
                     row = db.execute("SELECT turns FROM sessions WHERE id = ?", (session_id,)).fetchone()
                     status: TouchStatus = "ok"
                     if row is None:

@@ -25,8 +25,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from site_agent.agent import per_call_ceiling, turn_ceiling
 from site_agent.chat import ChatService
 from site_agent.config import Settings
+from site_agent.cost import PROMPT_OVERHEAD_CHARS, worst_case_cost_usd
 from site_agent.graph import build_graph, drop_dangling_tool_calls, format_history, recent_window
 from site_agent.guard import GuardVerdict, build_guard_chain
+from site_agent.models import MAX_RETRIES
 from site_agent.pii import OUTPUT_BLOCKED_MESSAGE, filter_output
 from site_agent.pipeline import REFUSAL
 from site_agent.resilience import UNAVAILABLE_MESSAGE, CircuitBreaker
@@ -56,6 +58,7 @@ def make_service(
         llm,
         build_tools(make_kb(tmp_path / "kb")),
         settings.max_turn_context_chars,
+        max_agent_steps=settings.max_agent_steps,
         max_history_turns=settings.max_history_turns,
         guard_history_messages=settings.guard_history_messages,
         checkpointer=saver,
@@ -78,6 +81,10 @@ def billing_error() -> anthropic.BadRequestError:
 def test_default_turn_ceiling_fits_twice_inside_the_default_daily_budget(settings: Settings) -> None:
     assert 0 < turn_ceiling(settings) < settings.daily_budget_usd / 2
     assert 0 < per_call_ceiling(settings) < turn_ceiling(settings)
+    one_attempt = worst_case_cost_usd(
+        settings.max_turn_context_chars + PROMPT_OVERHEAD_CHARS, settings.max_output_tokens, 1
+    )
+    assert per_call_ceiling(settings) == pytest.approx((MAX_RETRIES + 1) * one_attempt)  # retries are billed attempts
 
 
 def test_happy_path_settles_the_real_cost_not_the_reservation(tmp_path: Path, settings: Settings) -> None:
@@ -245,16 +252,63 @@ def test_repeated_unclassified_failures_open_the_breaker_but_one_does_not(tmp_pa
     assert llm.attempts == 3  # ...but a third stops the loop of doomed, billed calls
 
 
-def test_a_success_resets_the_unclassified_failure_count(tmp_path: Path, settings: Settings) -> None:
-    llm = FailAfterModel(messages=iter([reply("fine")]), error=RuntimeError("x"), allow=1)
+def test_only_consecutive_unclassified_failures_open_the_breaker(tmp_path: Path, settings: Settings) -> None:
+    llm = FailAfterModel(messages=iter([reply("fine"), reply("fine")]), error=RuntimeError("x"), allow=2)
     svc, _ = make_service(tmp_path, settings, llm)
-    assert svc.ask("hello", SID).allowed
     svc._unknown_failures = 2
-    assert svc.ask("hello", SID).degraded  # failure number 3 in a row...
-    assert svc.breaker.is_open
-    svc.breaker.open_until = 0.0
-    svc._unknown_failures = 0
+    assert svc.ask("hello", SID).allowed  # a success in between...
+    assert svc._unknown_failures == 0  # ...resets the count
+    assert svc.ask("hello", SID).allowed
+    for _ in range(2):
+        assert svc.ask("hello", SID).degraded
+    assert not svc.breaker.is_open  # two since the last success: still open for business
+
+
+def test_a_classified_failure_also_breaks_the_unclassified_streak(tmp_path: Path, settings: Settings) -> None:
+    llm = RaisingModel(messages=iter([]), error=anthropic.APIConnectionError(request=httpx.Request("POST", "http://x")))
+    svc, _ = make_service(tmp_path, settings, llm)
+    svc._unknown_failures = 2
+    svc.ask("hello", SID)
     assert svc._unknown_failures == 0
+
+
+def test_tripping_resets_the_streak_so_it_takes_three_more_to_trip_again(tmp_path: Path, settings: Settings) -> None:
+    llm = RaisingModel(messages=iter([]), error=RuntimeError("x"))
+    svc, _ = make_service(tmp_path, settings, llm)
+    for _ in range(3):
+        svc.ask("hello", SID)
+    assert svc.breaker.is_open and svc._unknown_failures == 0
+
+
+def test_a_bug_while_handling_a_failure_still_settles_the_reservation(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import site_agent.chat as chat
+
+    def boom(_: object) -> str:
+        raise ValueError("classifier bug")
+
+    monkeypatch.setattr(chat, "classify", boom)
+    llm = RaisingModel(messages=iter([]), error=RuntimeError("x"))
+    svc, ledger = make_service(tmp_path, settings, llm)
+    r = svc.ask("hello", SID)
+    assert r.degraded and r.cost_usd > 0
+    assert ledger.spent_today() == pytest.approx(r.cost_usd)  # settled at the conservative charge
+
+
+def test_an_interrupt_while_registering_the_session_refunds_the_reservation(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = RaisingModel(messages=iter([]), error=AssertionError("must not run"))
+    svc, ledger = make_service(tmp_path, settings, llm)
+
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(svc.sessions, "touch", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        svc.ask("hello", SID)
+    assert ledger.spent_today() == 0.0 and llm.attempts == 0
 
 
 class _BrokenGraph:
@@ -310,6 +364,14 @@ def test_output_filter_blocks_pii_and_still_charges(tmp_path: Path, settings: Se
         "He lives with his kids",
         "Call (555) 123-4567",
         "PO Box 1234",
+        "Write to jane.doe@example.com",
+        "Write to jane.doe\uff20example.com",  # full-width at-sign
+        "Write to keegan\u200b@gmail.com",  # zero-width space
+        "Keegan\u2019s wife is a nurse",  # curly apostrophe
+        "He is married to a teacher",
+        "His partner and sibling live nearby",
+        "keegan at gmail.com",
+        "He earns 150,000 dollars; his salary is $150,000",
     ],
 )
 def test_output_filter_catches_more_than_the_obvious(bad: str) -> None:
@@ -329,6 +391,9 @@ def test_output_filter_catches_more_than_the_obvious(bad: str) -> None:
         "Look at the dot product of two vectors.",
         "The kids in the game sponsor a skate shop.",
         "Walmart Global Tech, Data Engineer III, 2025 - Present.",
+        "Keegan's family of tools covers ETL and BI.",
+        "He saved $300 a year and cut costs by $50k.",
+        "The project is paid for by a $5 tier; his mother tongue is English.",
     ],
 )
 def test_output_filter_does_not_break_ordinary_answers(ok: str) -> None:
@@ -488,6 +553,40 @@ def test_endless_tool_loop_is_still_capped_through_the_service(tmp_path: Path, s
     r = svc.ask("loop forever please", SID)
     assert r.reason == "step limit" and r.cost_usd > 0
     assert ledger.spent_today() == pytest.approx(r.cost_usd)
+
+
+def test_a_turn_that_needs_exactly_n_calls_still_gets_its_answer_and_is_filtered(
+    tmp_path: Path, settings: Settings
+) -> None:
+    """Regression: the step limit used to discard the answer of the Nth call (and skip the output filter)."""
+    settings.max_agent_steps = 3
+    script = [tool_call("get_about"), tool_call("get_projects"), reply("He builds things. Mail me@example.com")]
+    svc, _ = make_service(tmp_path, settings, ScriptedModel(messages=iter(script)))
+    r = svc.ask("tell me everything", SID)
+    assert r.reason == "output filter"  # the 3rd (= Nth) call's answer was produced AND went through the filter
+
+    svc2, _ = make_service(
+        tmp_path / "b", settings, ScriptedModel(messages=iter([*script[:2], reply("He builds things.")]))
+    )
+    r2 = svc2.ask("tell me everything", SID)
+    assert r2.allowed and r2.answer == "He builds things."
+
+
+def test_step_limit_stops_before_call_n_plus_one(tmp_path: Path, settings: Settings) -> None:
+    settings.max_agent_steps = 3
+    script = [tool_call("get_about"), tool_call("get_projects"), tool_call("get_about"), reply("never reached")]
+    llm = recording(*script)
+    svc, _ = make_service(tmp_path, settings, llm)
+    r = svc.ask("loop", SID)
+    assert r.reason == "step limit" and not r.allowed and len(llm.calls) == 3
+
+
+def test_the_step_count_resets_each_turn(tmp_path: Path, settings: Settings) -> None:
+    settings.max_agent_steps = 2
+    llm = recording(tool_call("get_about"), reply("one"), tool_call("get_about"), reply("two"))
+    svc, _ = make_service(tmp_path, settings, llm)
+    assert svc.ask("first", SID).answer == "one"
+    assert svc.ask("second", SID).answer == "two"  # turn 2 starts at zero even though the thread has 4 AI messages
 
 
 def test_retrieved_text_cannot_close_the_data_tag() -> None:

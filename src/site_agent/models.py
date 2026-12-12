@@ -5,6 +5,8 @@ from langchain_core.language_models import BaseChatModel
 
 from site_agent.config import Settings
 
+MAX_RETRIES = 1  # every retry is a billed call: keep `agent.per_call_ceiling` in sync (it reads this)
+
 
 def build_model(name: str, settings: Settings) -> BaseChatModel:
     # max_tokens is a hard per-call output cap: the first budget safeguard (PLAN.md layer 4).
@@ -13,6 +15,6 @@ def build_model(name: str, settings: Settings) -> BaseChatModel:
         model_provider="anthropic",
         api_key=settings.anthropic_api_key,
         max_tokens=settings.max_output_tokens,
-        max_retries=1,  # every retry is a billed call
+        max_retries=MAX_RETRIES,  # every retry is a billed call
         timeout=30,
     )

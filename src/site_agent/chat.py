@@ -115,6 +115,9 @@ class ChatService:
             log.exception("session store unavailable; failing closed")
             self._settle(reservation, 0.0)
             return self._unavailable("store unavailable")
+        except BaseException:  # no model call happened yet, so give the reservation back and let it propagate
+            self._settle(reservation, 0.0)
+            raise
         if status != "ok":
             self._settle(reservation, 0.0)  # refused before any model call: nothing was spent
             return self._unavailable(status.replace("_", " "))
@@ -126,19 +129,30 @@ class ChatService:
         try:
             result = run_turn(question, self.graph, self.settings, session_id)
         except TurnFailed as e:
-            cause = e.__cause__ or e
-            kind = classify(cause)
-            log_failure(kind, cause)
-            if kind == "unknown":
-                log.error("unexpected failure in turn", exc_info=cause)
-                self._unknown_failures += 1
-                if self._unknown_failures >= UNKNOWN_FAILURES_BEFORE_TRIP:
-                    self.breaker.trip(UNKNOWN_TRIP_SECONDS)
-            elif seconds := trip_seconds(kind, self.settings.breaker_seconds):
-                self.breaker.trip(seconds)
-            # A rejected billing/auth/rate-limit call was never billed; anything else may have been.
-            charge = e.recorded_usd if charge_recorded_only(kind) else e.cost_usd
-            self._settle(reservation, charge)
+            charge, kind = (
+                e.cost_usd,
+                "unknown",
+            )  # conservative defaults, so even a bug below can't leak the reservation
+            try:
+                cause = e.__cause__ or e
+                kind = classify(cause)
+                log_failure(kind, cause)
+                if kind == "unknown":
+                    log.error("unexpected failure in turn", exc_info=cause)
+                    self._unknown_failures += 1
+                    if self._unknown_failures >= UNKNOWN_FAILURES_BEFORE_TRIP:
+                        self.breaker.trip(UNKNOWN_TRIP_SECONDS)
+                        self._unknown_failures = 0  # a fresh run of three is needed to trip again
+                else:
+                    self._unknown_failures = 0  # "in a row" means in a row
+                    if seconds := trip_seconds(kind, self.settings.breaker_seconds):
+                        self.breaker.trip(seconds)
+                # A rejected billing/auth/rate-limit call was never billed; anything else may have been.
+                charge = e.recorded_usd if charge_recorded_only(kind) else e.cost_usd
+            except Exception:
+                log.exception("error while handling a failed turn; using the conservative charge")
+            finally:
+                self._settle(reservation, charge)
             return self._unavailable(f"provider error: {kind}", charge)
         except Exception:
             log.exception("unexpected failure outside the graph; charging the whole reservation")
@@ -178,6 +192,7 @@ def build_service(settings: Settings, clock: Callable[[], float] | None = None) 
         build_model(settings.agent_model, settings),
         build_tools(kb),
         settings.max_turn_context_chars,
+        max_agent_steps=settings.max_agent_steps,
         max_history_turns=settings.max_history_turns,
         guard_history_messages=settings.guard_history_messages,
         checkpointer=checkpointer,

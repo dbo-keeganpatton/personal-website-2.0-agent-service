@@ -5,6 +5,7 @@ Regex-only: it supports review, it does not replace it. Hard rules are near-cert
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -69,20 +70,21 @@ _SUFFIXES = (
 _OUTPUT_RULES = {
     "email": re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}"),
     "obfuscated email": re.compile(
-        r"\b\w+\s*(?:\[at\]|\(at\)|\sat\s)\s*\w+\s*(?:\[dot\]|\(dot\)|\sdot\s)\s*(?:com|net|org|io|dev|edu|me|co)\b",
+        r"\b\w+\s*(?:\[at\]|\(at\)|@|\sat\s)\s*\w+\s*(?:\[dot\]|\(dot\)|\.|\sdot\s)\s*(?:com|net|org|io|dev|edu|me|co)\b",
         re.I,
     ),
     "phone": re.compile(r"(?<!\d)(?:\+?1[ .-]?)?(?:\(\d{3}\)\s?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)"),
     "street address": re.compile(rf"\b\d{{1,5}}\s+(?:[A-Z][\w.]*\s+){{1,3}}(?:{_SUFFIXES})\b"),  # case-sensitive
     "po box": re.compile(r"\bP\.?\s?O\.?\s?Box\s+\d+", re.I),
     "salary figure": re.compile(
-        r"\b(?:salary|income|earns?|compensation)\b\D{0,40}\$\s?\d"
-        r"|\$\s?\d[\d,.]*\s*(?:k\b|/\s?(?:yr|year)|a year|per year|annually)",
+        r"\b(?:salary|income|earns?|earning|compensation)\b\D{0,40}\$\s?\d"
+        r"|\b(?:makes?|paid|paying|pays)\b\D{0,15}\$\s?\d[\d,.]*\s*k?\s*(?:a year|/\s?(?:yr|year)|per year|annually)",
         re.I,
     ),
     "family member": re.compile(
-        r"\b(?:his|keegan's)\s+(?:wife|husband|girlfriend|boyfriend|fianc\w+|spouse|son|daughter|kids|children|mother|"
-        r"father|mom|dad|parents|brother|sister|family)\b",
+        r"\b(?:his|keegan['\u2019]s)\s+(?:wife|husband|girlfriend|boyfriend|fianc\w+|spouse|partner|son|daughter|kids|"
+        r"children|mother(?!\s+tongue)|father|mom|dad|parents|brother|sister|sibling)\b"
+        r"|\b(?:is|was|got)\s+married\b",
         re.I,
     ),
 }
@@ -95,7 +97,9 @@ def filter_output(text: str) -> str | None:
     Regex-only and narrow: it catches contact details, street addresses, salary figures and 'his <family member>'.
     It cannot judge meaning, so it backs up the guard and the knowledge base rather than replacing them.
     """
-    hits = sorted(rule for rule, pat in _OUTPUT_RULES.items() if pat.search(text))
+    # Normalise first so full-width characters (＠) and zero-width spaces can't slip an address past the patterns.
+    norm = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", unicodedata.normalize("NFKC", text))
+    hits = sorted(rule for rule, pat in _OUTPUT_RULES.items() if pat.search(norm))
     if hits:
         log.error("output filter blocked an answer (%s)", ", ".join(hits))
         return None

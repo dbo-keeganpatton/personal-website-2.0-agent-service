@@ -113,8 +113,11 @@ def test_tool_output_is_bounded(tmp_path: Path) -> None:
     assert len(KnowledgeBase(tmp_path, BM25Retriever([])).experience()) < 3000
 
 
-def test_recursion_limit_formula() -> None:
-    assert recursion_limit(Settings(max_agent_steps=6)) == 13
+def test_recursion_limit_is_only_a_loose_backstop() -> None:
+    # The real limit lives in agent_node. The backstop must sit well above the longest legitimate run:
+    # guard + N agent calls + (N-1) tool rounds + filter = 2N + 1 steps.
+    for n in (1, 3, 6):
+        assert recursion_limit(Settings(max_agent_steps=n)) > 2 * n + 1
 
 
 def test_unknown_tool_returns_error_toolmessage(kb: KnowledgeBase) -> None:

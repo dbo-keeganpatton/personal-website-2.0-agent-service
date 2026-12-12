@@ -119,16 +119,34 @@ def test_sessions_expire_and_delete_stored_conversations(tmp_path: Path) -> None
     assert spy.deleted == ["session-one"]
 
 
-def test_failure_to_delete_an_expired_conversation_is_logged_not_fatal(
+def test_a_failed_checkpoint_delete_keeps_the_row_and_is_retried_so_nothing_is_orphaned(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     now = [1000.0]
     sessions = Sessions(tmp_path / "s.sqlite", clock=lambda: now[0])
-    touch(sessions, "session-one", Spy(fail=True))
+    touch(sessions, "session-one", Spy())
     now[0] += 7200
     with caplog.at_level(logging.WARNING):
-        assert touch(sessions, "session-two", Spy(fail=True)) == "ok"
+        assert touch(sessions, "session-two", Spy(fail=True)) == "ok"  # one failed delete must not fail the request
     assert "could not delete checkpoints for expired session session-one" in caplog.text
+    good = Spy()
+    assert touch(sessions, "session-three", good) == "ok"
+    assert good.deleted == ["session-one"]  # retried next time and succeeded: the row was not dropped on failure
+
+
+def test_a_burst_of_expired_sessions_is_purged_in_bounded_batches(tmp_path: Path) -> None:
+    from site_agent.store import PURGE_BATCH
+
+    now = [1000.0]
+    sessions = Sessions(tmp_path / "s.sqlite", clock=lambda: now[0])
+    for i in range(PURGE_BATCH + 5):
+        touch(sessions, f"session-{i:04d}", None, max_sessions=1000)
+    now[0] += 7200
+    spy = Spy()
+    touch(sessions, "session-new1", spy, max_sessions=1000)
+    assert len(spy.deleted) == PURGE_BATCH  # the write lock is never held for an unbounded purge
+    touch(sessions, "session-new2", spy, max_sessions=1000)
+    assert len(spy.deleted) == PURGE_BATCH + 5
 
 
 def test_session_cap_blocks_new_sessions_but_not_existing_ones(tmp_path: Path) -> None:

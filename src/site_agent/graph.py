@@ -26,7 +26,8 @@ from site_agent.pii import OUTPUT_BLOCKED_MESSAGE, filter_output
 from site_agent.pipeline import REFUSAL
 from site_agent.prompts import AGENT_SYSTEM_PROMPT
 
-OVER_CONTEXT_MESSAGE = "Sorry, I couldn't work that out. Please try a simpler question or use the contact form."
+STEP_LIMIT_MESSAGE = "Sorry, I couldn't work that out. Please try a simpler question or use the contact form."
+OVER_CONTEXT_MESSAGE = STEP_LIMIT_MESSAGE
 
 
 def message_text(msg: BaseMessage) -> str:
@@ -86,6 +87,7 @@ class AgentState(MessagesState):
     allowed: bool
     reason: str
     blocked: bool  # the output filter replaced the answer
+    limited: str  # "" normally; "step limit" / "context limit" when the turn was stopped before another model call
 
 
 def build_graph(
@@ -96,6 +98,7 @@ def build_graph(
     *,
     max_history_turns: int = 6,
     guard_history_messages: int = 4,
+    max_agent_steps: int = 6,
     checkpointer: BaseCheckpointSaver | None = None,
 ) -> CompiledStateGraph:
     llm_with_tools = llm.bind_tools(tools)  # advertises tool schemas to the model
@@ -105,7 +108,12 @@ def build_graph(
         history = format_history(state["messages"][:-1], guard_history_messages)
         verdict = guard.invoke({"question": question, "history": history})
         allowed = verdict is not None and verdict.decision == "allow"  # anything unclear = refuse
-        update: dict = {"allowed": allowed, "reason": verdict.reason if verdict else "no verdict", "blocked": False}
+        update: dict = {
+            "allowed": allowed,
+            "reason": verdict.reason if verdict else "no verdict",
+            "blocked": False,
+            "limited": "",
+        }
         if not allowed:
             # Keep the refused message in the stored history (the guard should see it next turn) but flag it, so the
             # agent model never receives it. Same id = the add_messages reducer replaces the stored message.
@@ -123,11 +131,17 @@ def build_graph(
 
     def agent_node(state: AgentState) -> dict:
         # Every loop iteration resends the whole history, so cap its size BEFORE paying for another call.
-        visible = [m for m in state["messages"] if not is_refused(m)]
+        # Count THIS turn's agent calls (AI messages after the latest user message) and stop before call N+1. Done here,
+        # not with recursion_limit, so a turn that needs exactly N calls still reaches its filter step and answers.
+        messages = state["messages"]
+        last_human = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+        if sum(isinstance(m, AIMessage) for m in messages[last_human + 1 :]) >= max_agent_steps:
+            return {"messages": [AIMessage(STEP_LIMIT_MESSAGE)], "limited": "step limit"}
+        visible = [m for m in messages if not is_refused(m)]
         window = drop_dangling_tool_calls(recent_window(visible, max_history_turns))
         size = sum(len(str(m.content)) + len(str(getattr(m, "tool_calls", ""))) for m in window)
         if size > max_context_chars:
-            return {"messages": [AIMessage(OVER_CONTEXT_MESSAGE)]}
+            return {"messages": [AIMessage(OVER_CONTEXT_MESSAGE)], "limited": "context limit"}
         reply = llm_with_tools.invoke([SystemMessage(AGENT_SYSTEM_PROMPT), *window])
         return {"messages": [reply]}
 
