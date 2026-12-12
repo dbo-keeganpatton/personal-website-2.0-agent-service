@@ -1,0 +1,39 @@
+# PLAN: site-agent
+
+## Goal
+Learn LangChain/LangGraph by building a chat agent that answers questions about Keegan on his personal site
+(`~/Dev/personal-website-2.0`, Next.js, deployed to Heroku via Docker). Learning focus: LangGraph basics,
+tool calling/agents, evals + observability. Stretch: RAG, memory/persistence, human-in-the-loop.
+
+## Decisions
+- Persona: third-person assistant about Keegan. Forbidden content: address, income, family, other PII.
+- Model: Anthropic API (prepaid balance, auto-reload OFF). Guard = Haiku 5.5, agent = Sonnet 5.5. Provider-swappable.
+- Architecture: Python/FastAPI service in this repo; Next.js route proxies to it. (Revisit before phase 5: LangChain.js
+  inside Next is the lower-bloat alternative; Python chosen for learning value and docs.)
+- Graph: `guard -> agent (tool loop) -> answer`. Tools: `search_posts`, `get_experience`, `get_projects`, `get_contact_info`.
+- Retrieval: keyword/BM25 first, then local embeddings (`fastembed`, bge-small, index built at image build time). Compare in evals.
+- Persistence: LangGraph checkpointer keyed by session id (SQLite locally; prod store TBD in phase 5).
+- Observability: local structured logs; LangSmith opt-in via env var.
+- Website changes: feature branch in personal-website-2.0, draft PR when done.
+- Tooling: uv, ruff, pytest, pyright. Tests use fake LLMs; real-model evals opt-in.
+
+## Budget safety (hard requirement: spend must never exceed the prepaid balance)
+Layers, strongest first:
+1. Anthropic Console: prepaid balance, auto-reload OFF, workspace spend limit if available, low-balance alert. (Only true hard cap.)
+2. Global daily budget: persisted counter, reserve worst-case cost BEFORE each call, fail closed if counter unreadable.
+3. Per-IP rate limit (stops single abusers, not distributed ones).
+4. Per-turn caps: `max_tokens`, input length, `recursion_limit`/max tool calls.
+5. Kill switch env var.
+Each layer gets tests, including "fails closed" cases.
+
+## Phases (each ends with tests, evals added, and a short `docs/phase-N.md` of what was learned)
+1. **LangChain basics**: chat model, prompts, LCEL, structured output, token/cost accounting. CLI.
+2. **Tools + LangGraph agent**: state, nodes, edges, conditional routing, tool calling over hand-written knowledge.
+3. **Knowledge + RAG**: ingest script extracts posts/TSX content into `knowledge/`; BM25 then embeddings; first real eval set.
+4. **Guardrails, memory, persistence**: guard node, PII refusal, prompt-injection evals, checkpointer, budget layers 2-5.
+5. **Service + UI**: FastAPI streaming (SSE), Next.js proxy + chat widget, Docker, deploy, observability.
+6. **Stretch**: human-in-the-loop (e.g. "send Keegan a message" with approval), LangSmith, model comparison.
+
+## Status
+- [x] Scaffold (uv project, config with budget defaults, tooling, git)
+- [ ] Phase 1
