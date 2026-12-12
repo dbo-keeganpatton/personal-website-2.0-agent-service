@@ -58,7 +58,7 @@ test suite need no native libs. The model downloads on first use into `.cache/fa
 - The index is rebuilt (all chunks re-embedded) at every start. Fine for 50 chunks, and phase 5 should bake it into the image.
 - Retrieved chunks still enter the model's context unfiltered: a post containing "ignore your instructions" would be seen by the
   model (tags + prompt are a mitigation only). Phase 4 adds an injection eval.
-- **Open owner decision**: `posts/honda-afford.md` says "I had about $300 to my name". It is deliberately *not* acknowledged in
-  `evals/pii_reviewed.txt`, so ingest keeps flagging it until you decide to keep or edit it on the site.
+- **Owner decision (resolved)**: `posts/honda-afford.md` says "I had about $300 to my name". The owner chose to keep it, so it is
+  acknowledged in `evals/pii_reviewed.txt`; the agent may repeat it.
 - The agent can quote anything in `knowledge/`. The PII scan is regex-based and cannot catch everything: read the review list.
 - No reranking, no query rewriting, no multi-turn context (phase 4).

@@ -15,4 +15,5 @@ posts/honda-afford.md | location | lives in the kind of
 # "half of what I paid for the car": a ratio, no amount stated.
 posts/honda-afford.md | income/salary | what I paid
 
-# NOT acknowledged on purpose (owner decision pending): honda-afford.md says "about $300 to my name" (personal finances).
+# Owner decision: the "about $300 to my name" anecdote (a public blog post) is fine to keep and for the agent to repeat.
+posts/honda-afford.md | dollar amount | $300
