@@ -7,7 +7,7 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import Runnable, RunnableLambda
 
-from site_agent.agent import STEP_LIMIT_MESSAGE, ask
+from site_agent.agent import STEP_LIMIT_MESSAGE, ask, message_text, recursion_limit
 from site_agent.config import Settings
 from site_agent.graph import build_graph
 from site_agent.guard import GuardVerdict, build_guard_chain
@@ -77,7 +77,7 @@ def test_endless_tool_loop_is_stopped_by_step_limit(kb: KnowledgeBase, settings:
     graph = build_graph(guard("allow"), ScriptedModel(messages=forever()), build_tools(kb))
     r = ask("loop", graph, settings)
     assert r.answer == STEP_LIMIT_MESSAGE and r.cost_usd > 0
-    assert calls <= settings.max_agent_steps + 2  # bounded: the model was not called forever
+    assert calls == settings.max_agent_steps  # exactly N agent calls, not N+1
 
 
 def test_unknown_tool_does_not_crash(kb: KnowledgeBase, settings: Settings) -> None:
@@ -100,3 +100,81 @@ def test_missing_knowledge_files_are_handled(tmp_path: Path) -> None:
 def test_tool_output_is_bounded(tmp_path: Path) -> None:
     (tmp_path / "projects.md").write_text("x" * 100_000)
     assert len(KnowledgeBase(tmp_path).projects()) < 3000
+
+
+def test_recursion_limit_formula() -> None:
+    assert recursion_limit(Settings(max_agent_steps=6)) == 13
+
+
+def test_unknown_tool_returns_error_toolmessage(kb: KnowledgeBase) -> None:
+    llm = ScriptedModel(messages=iter([tool_call("delete_everything"), AIMessage("Sorry.")]))
+    out = build_graph(guard("allow"), llm, build_tools(kb)).invoke({"messages": [("human", "hi")]})
+    errors = [m for m in out["messages"] if isinstance(m, ToolMessage) and m.status == "error"]
+    assert errors
+
+
+def test_parallel_tool_calls_all_run(kb: KnowledgeBase) -> None:
+    two = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "get_projects", "args": {}, "id": "a"},
+            {"name": "search_posts", "args": {"query": "next.js"}, "id": "b"},
+        ],
+    )
+    llm = ScriptedModel(messages=iter([two, AIMessage("done")]))
+    out = build_graph(guard("allow"), llm, build_tools(kb)).invoke({"messages": [("human", "hi")]})
+    assert len([m for m in out["messages"] if isinstance(m, ToolMessage)]) == 2
+
+
+def test_tool_exception_becomes_toolmessage_not_crash(kb: KnowledgeBase) -> None:
+    class Broken(KnowledgeBase):
+        def projects(self) -> str:
+            raise OSError("disk on fire")
+
+    llm = ScriptedModel(messages=iter([tool_call("get_projects"), AIMessage("Sorry, tool failed.")]))
+    out = build_graph(guard("allow"), llm, build_tools(Broken(kb.root))).invoke({"messages": [("human", "hi")]})
+    assert out["messages"][-1].content == "Sorry, tool failed."
+
+
+def test_oversized_context_stops_before_next_model_call(kb: KnowledgeBase) -> None:
+    def must_not_run() -> Iterator[AIMessage]:
+        raise AssertionError("model called despite oversized context")
+        yield  # pragma: no cover
+
+    graph = build_graph(guard("allow"), ScriptedModel(messages=must_not_run()), build_tools(kb), max_context_chars=10)
+    out = graph.invoke({"messages": [("human", "a question longer than ten characters")]})
+    assert "couldn't work that out" in out["messages"][-1].content
+
+
+def test_message_text_handles_block_lists_and_empty() -> None:
+    assert (
+        message_text(AIMessage(content=[{"type": "text", "text": "Hi "}, {"type": "text", "text": "there"}]))
+        == "Hi there"
+    )
+    assert message_text(AIMessage(content=[{"type": "tool_use", "id": "x", "name": "n", "input": {}}])) == ""
+
+
+def test_ask_guards_before_any_model_call(
+    kb: KnowledgeBase, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> Iterator[AIMessage]:
+        raise AssertionError("model called")
+        yield  # pragma: no cover
+
+    graph = build_graph(guard("allow"), ScriptedModel(messages=boom()), build_tools(kb))
+    assert ask("", graph, settings).reason == "empty or too long"
+    assert ask("x" * 1001, graph, settings).reason == "empty or too long"
+    monkeypatch.setenv("KILL_SWITCH", "true")
+    assert ask("hi", graph, Settings()).reason == "kill switch"
+
+
+def test_real_usage_is_used_when_recorded(kb: KnowledgeBase, settings: Settings) -> None:
+    usage = {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}
+    reply = AIMessage("hi", usage_metadata=usage, response_metadata={"model_name": "claude-haiku-5-5"})
+    graph = build_graph(guard("allow"), ScriptedModel(messages=iter([reply])), build_tools(kb))
+    assert ask("hello", graph, settings).cost_usd == pytest.approx(1.0)  # haiku input price, from real usage
+
+
+def test_missing_usage_charges_whole_turn_ceiling(kb: KnowledgeBase, settings: Settings) -> None:
+    graph = build_graph(guard("allow"), ScriptedModel(messages=iter([AIMessage("hi")])), build_tools(kb))
+    assert ask("hello", graph, settings).cost_usd > 0.05  # ceiling for a 6-step turn, far above one call

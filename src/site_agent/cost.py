@@ -37,3 +37,17 @@ def worst_case_cost_usd(input_chars: int, max_output_tokens: int, calls: int) ->
     """Upper-bound estimate used when real usage is missing. Assumes 1 token per 3 chars, worst-case prices."""
     in_price, out_price = _WORST_CASE
     return calls * ((input_chars / 3) * in_price + max_output_tokens * out_price) / 1e6
+
+
+PROMPT_OVERHEAD_CHARS = 4000  # system prompt + tool schemas, generously
+
+
+def worst_case_turn_cost_usd(
+    max_input_chars: int, max_turn_context_chars: int, max_output_tokens: int, max_agent_steps: int
+) -> float:
+    """Ceiling for one turn: a guard call plus max_agent_steps agent calls, each resending a full-size context."""
+    guard = worst_case_cost_usd(max_input_chars + PROMPT_OVERHEAD_CHARS, max_output_tokens, calls=1)
+    agent = worst_case_cost_usd(
+        max_turn_context_chars + PROMPT_OVERHEAD_CHARS, max_output_tokens, calls=max_agent_steps
+    )
+    return guard + agent

@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     max_output_tokens: int = 600
     max_input_chars: int = 1000
     max_context_chars: int = 20000
+    max_tool_chars: int = 2500  # per tool result
+    max_turn_context_chars: int = 30000  # total conversation size the agent may resend in one turn
     max_agent_steps: int = 6
     daily_budget_usd: float = 1.00
     kill_switch: bool = False

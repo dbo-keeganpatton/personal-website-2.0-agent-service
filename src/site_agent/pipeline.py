@@ -55,14 +55,20 @@ def run(question: str, *, guard: Runnable, answer: Runnable, context: str, setti
                 return Result(REFUSAL, False, reason, estimate_spend(usage.usage_metadata, question, settings, calls))
             calls = 2
             text = answer.invoke({"question": question, "context": context})
-            return Result(text, True, verdict.reason, estimate_spend(usage.usage_metadata, question + context, settings, calls))
+            return Result(
+                text, True, verdict.reason, estimate_spend(usage.usage_metadata, question + context, settings, calls)
+            )
         except Exception:
             # The paid call may have happened even though we have no result: record it, then re-raise.
-            log.error("run failed; est cost $%.5f", estimate_spend(usage.usage_metadata, question + context, settings, calls))
+            log.error(
+                "run failed; est cost $%.5f", estimate_spend(usage.usage_metadata, question + context, settings, calls)
+            )
             raise
 
 
-def estimate_spend(usage_by_model: Mapping[str, UsageMetadata], input_text: str, settings: Settings, calls: int) -> float:
+def estimate_spend(
+    usage_by_model: Mapping[str, UsageMetadata], input_text: str, settings: Settings, calls: int
+) -> float:
     """Real cost if the callback saw usage, otherwise a worst-case estimate (never silently $0)."""
     if usage_by_model:
         return cost_usd(usage_by_model)

@@ -17,7 +17,10 @@ def main() -> None:
 
     settings = get_settings()
     guard = build_guard_chain(build_model(settings.guard_model, settings).with_structured_output(GuardVerdict))
-    graph = build_graph(guard, build_model(settings.agent_model, settings), build_tools(KnowledgeBase(Path("knowledge"))))
+    kb = KnowledgeBase(Path("knowledge"), settings.max_tool_chars)
+    graph = build_graph(
+        guard, build_model(settings.agent_model, settings), build_tools(kb), settings.max_turn_context_chars
+    )
     result = ask(args.question, graph, settings)
     print(result.answer)
     print(f"\n[allowed={result.allowed} reason={result.reason!r} est_cost=${result.cost_usd:.5f}]")

@@ -4,12 +4,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-MAX_TOOL_CHARS = 2500  # tool output goes back into the model's context, so it must be bounded (input cost)
-
-
-def _clip(text: str) -> str:
-    return text if len(text) <= MAX_TOOL_CHARS else text[:MAX_TOOL_CHARS] + "\n...[truncated]"
-
 
 def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]{3,}", text.lower()))
@@ -22,12 +16,17 @@ class Doc:
 
 
 class KnowledgeBase:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, max_chars: int = 2500) -> None:
+        """max_chars bounds every tool result: it re-enters the model's context on each loop (input cost)."""
         self.root = root
+        self.max_chars = max_chars
+
+    def _clip(self, text: str) -> str:
+        return text if len(text) <= self.max_chars else text[: self.max_chars] + "\n...[truncated]"
 
     def _read(self, name: str) -> str:
         path = self.root / name
-        return _clip(path.read_text()) if path.is_file() else "(no information available)"
+        return self._clip(path.read_text()) if path.is_file() else "(no information available)"
 
     def experience(self) -> str:
         return self._read("experience.md")
@@ -47,4 +46,4 @@ class KnowledgeBase:
         hits = [d for score, d in scored[:limit] if score > 0]
         if not hits:
             return "No matching posts."
-        return _clip("\n\n".join(f"[post: {d.name}]\n{d.text}" for d in hits))
+        return self._clip("\n\n".join(f"[post: {d.name}]\n{d.text}" for d in hits))

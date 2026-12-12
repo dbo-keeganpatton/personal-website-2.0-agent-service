@@ -46,5 +46,5 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 ## Status
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
 - [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
-- [x] Phase 2 (docs/phase-2.md)
+- [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
 - [ ] Phase 3

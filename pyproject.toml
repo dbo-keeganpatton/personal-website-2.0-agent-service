@@ -31,3 +31,9 @@ dev = [
 [tool.pytest.ini_options]
 markers = ["eval: hits the real model, costs money; run with `pytest -m eval`"]
 addopts = "-m 'not eval'"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
