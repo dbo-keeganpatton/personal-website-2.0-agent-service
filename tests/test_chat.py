@@ -216,7 +216,7 @@ def test_a_billing_error_after_a_billed_call_still_charges_the_recorded_usage(
     svc, ledger = make_service(tmp_path, settings, llm)
     r = svc.ask("tell me about him", SID)
     assert r.reason == "provider error: billing"
-    assert ledger.spent_today() == pytest.approx(1000 * 5 / 1e6 + 100 * 25 / 1e6)  # the first call WAS billed
+    assert ledger.spent_today() == pytest.approx(1000 * 2 / 1e6 + 100 * 10 / 1e6)  # the first call WAS billed
 
 
 def test_breaker_closes_after_the_cool_off(tmp_path: Path, settings: Settings) -> None:

@@ -20,7 +20,7 @@ Code: `graph.py`, `tools.py`, `knowledge.py`, `agent.py` (+ `cli.py` now runs th
 - **Testing without a network**: `ScriptedModel` (a fake chat model with a no-op `bind_tools`) replays tool calls, so tests cover
   the tool path, refusals, endless loops and unknown tools.
 
-Observed in manual CLI runs (illustrative, placeholder prices): a tool-using answer cost ~$0.012 vs ~$0.001 for a refusal, because
+Observed in manual CLI runs (at the placeholder prices of that time; at the real prices a tool-using answer is ~$0.01 and a refusal ~$0.00015): a tool-using answer cost ~12x a refusal, because
 every loop iteration resends the whole conversation. This is why the step limit and the phase 4 budget matter.
 
 Evals: `tests/test_agent_eval.py` (real model, through `ask()` so budget layers apply) checks the right tool is chosen for 4 question types.

@@ -37,7 +37,7 @@ The real protections are what is in `knowledge/`, the guard and the prompt, in t
 
 ## Budget
 - `Ledger` (SQLite) keeps USD spent per UTC day. `ChatService.ask` **reserves** the *estimated* worst-case cost of a turn
-  (`turn_ceiling`, ~$0.48 at placeholder prices) before any model call, then **settles** the real cost on the day the reservation was taken
+  (`turn_ceiling`, ~$0.19 at the real prices) before any model call, then **settles** the real cost on the day the reservation was taken
   (a refund after midnight UTC used to land on the wrong day: a test now covers it). `reserve` runs in `BEGIN IMMEDIATE`, so concurrent
   requests can't both slip under the cap (30 threads race for 0.1 each against a 1.0 cap: exactly 10 win).
 - **The daily cap is a soft cap.** The ceiling assumes 2 characters per token; unusual text (emoji, CJK, code) can use more, and a
@@ -45,12 +45,13 @@ The real protections are what is in `knowledge/`, the guard and the prompt, in t
   the input/context/step limits. Treat $1/day as "roughly $1", not a guarantee.
 - **Fails closed**: any store error means "refuse". A failed settle keeps the whole reservation counted. A failure with nothing
   recorded is charged the unrecorded call(s) that may have been in flight (`per_call_ceiling`: one call plus its retries, since each
-  retry is a billed attempt, ~$0.15), not the whole turn; billing/auth/rate-limit rejections
+  retry is a billed attempt, ~$0.06), not the whole turn; billing/auth/rate-limit rejections
   are charged only usage already recorded in that turn (they were never billed).
 - Order: input types / kill switch / length / session id -> circuit breaker -> budget reservation -> session registry -> turn.
   A denied session or turn limit refunds its reservation.
-- Tradeoff to know: because the worst case is reserved, at the default cap at most two turns can be in flight at once; a third is
-  turned away with "daily budget reached" even though real turns cost ~$0.02. Phase 5 should add a concurrency limit/queue.
+- Tradeoff to know: because the worst case is reserved, only `cap / ceiling` turns can be in flight at once (5 at $1.00, 2 at $0.50);
+  one more is turned away with "daily budget reached" even though real turns cost ~$0.01. Phase 5 added `MAX_CONCURRENT_TURNS`
+  (default 2) so this shows up as a clean "busy" instead.
 
 ## Step limit (a bug the second review found in my own fix)
 `recursion_limit = 2N+1` looked right until the output-filter node was added: LangGraph raises when the step count *reaches* the limit,
@@ -90,7 +91,7 @@ message with `degraded=True`. The only thing re-raised is a `BaseException` such
   The breaker, session locks and counters are in-process, not shared across workers.
 - Session ids are client-chosen bearer secrets (anyone holding one can continue that conversation). Phase 5 should mint random ids server-side.
 - Checkpoint storage is bounded per session and in session count, but old checkpoints within a live session are not pruned.
-- Prices in `cost.py` are unverified placeholders, so dollar figures here are illustrative.
+- Prices in `cost.py` were placeholders when this phase was written; they are now the real ones (relayed by the owner from the pricing page, not read by me). The dollar figures in this file were updated accordingly. Caching, the Batch API and `inference_geo="us"` are not modelled because none are used.
 - If a response ever lacked `model_name` while other usage was recorded, the callback would skip that call and it would be undercounted
   (real Anthropic responses always carry it; the "no usage at all" case is covered by the whole-turn ceiling).
 - Tests build Anthropic errors with `httpx2`, a transitive dependency of the `anthropic` SDK, not a declared one.

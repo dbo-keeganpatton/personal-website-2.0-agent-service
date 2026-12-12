@@ -184,10 +184,12 @@ def test_ask_guards_before_any_model_call(
 
 
 def test_real_usage_is_used_when_recorded(kb: KnowledgeBase, settings: Settings) -> None:
-    usage = {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}
+    usage = {"input_tokens": 100_000, "output_tokens": 0, "total_tokens": 100_000}
     reply = AIMessage("hi", usage_metadata=usage, response_metadata={"model_name": "claude-haiku-5-5"})
     graph = build_graph(guard("allow"), ScriptedModel(messages=iter([reply])), build_tools(kb))
-    assert ask("hello", graph, settings).cost_usd == pytest.approx(1.0)  # haiku input price, from real usage
+    assert ask("hello", graph, settings).cost_usd == pytest.approx(
+        0.01
+    )  # 0.1M tokens at the haiku input price, from real usage
 
 
 def test_missing_usage_charges_whole_turn_ceiling(kb: KnowledgeBase, settings: Settings) -> None:

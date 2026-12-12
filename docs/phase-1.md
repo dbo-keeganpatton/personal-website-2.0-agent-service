@@ -12,7 +12,7 @@ Code: `models.py`, `prompts.py`, `guard.py`, `answer.py`, `cost.py`, `pipeline.p
   so code branches on `verdict.decision` instead of parsing prose.
 - **Dependency injection for tests**: chains take their LLM as an argument, so tests pass fakes and never touch the network.
 - **Usage/cost** (`cost.py`, `pipeline.py`): `get_usage_metadata_callback()` collects token counts per model across all calls in a block.
-  Prices are placeholders: verify them. Unknown models are priced at worst case.
+  Prices were placeholders in phase 1 and are now the real ones (see the pricing note in `cost.py`). Unknown models are priced at worst case.
 - **Cheap checks first** (`pipeline.py`): kill switch, empty/oversized input are rejected before any paid call; the cheap Haiku
   guard runs before the more expensive answer model.
 
@@ -22,8 +22,8 @@ Hardening after review: usage that the callback fails to record is charged at a 
 paid call log the estimated cost before re-raising; anything but a clear `allow` is a refusal; the knowledge context has a size cap
 (input cost must be bounded) and `README.md` is not loaded as knowledge; the kill switch returns a refusal.
 
-**No in-app spend cap exists yet.** Until phase 4 the only hard limit is the Console prepaid balance. Prices in `cost.py` are
-unverified placeholders. The guard is a screening layer, not a security boundary: it can be bypassed, and there is no output
+**No in-app spend cap exists yet.** Until phase 4 the only hard limit is the Console prepaid balance. Prices in `cost.py` were
+placeholders at this point (replaced with real prices in phase 5). The guard is a screening layer, not a security boundary: it can be bypassed, and there is no output
 filter yet (phase 4).
 
 Limits to know: the pipeline is plain Python control flow (phase 2 makes it a LangGraph); there is no retrieval yet (context is

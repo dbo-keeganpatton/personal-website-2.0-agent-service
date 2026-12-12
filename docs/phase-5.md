@@ -29,7 +29,7 @@ service has the authoritative per-IP limit, the concurrency cap, signed sessions
 - Idle memory: BM25 **136 MB**; hybrid **791 MB**, then **395 MB** after one line (`batch_size=4` when embedding the chunks: the
   default batch of 256 padded every chunk and spiked ~400 MB for 53 chunks). A 512 MB dyno can't safely host hybrid under load,
   so the image defaults to `RETRIEVER=bm25`. Retrieval quality was identical after the fix (hit@3 0.86 / 0.91 / 0.95).
-- Cold start to healthy: ~3-6 s locally. Real-model turns: 1-5 s; ~$0.01-0.03 each at placeholder prices.
+- Cold start to healthy: ~3-6 s locally. Real-model turns: 1-5 s; a tool-using answer ~$0.01 and a refusal ~$0.00015 at the real prices.
 - Full stack through the site route with real models: streaming, cookie-keyed memory, PII refusal, no-cookie isolation, graceful 503
   when the service is down (the site kept serving pages), and no message text or keys in either log.
 
@@ -64,3 +64,13 @@ uv run uvicorn --factory site_agent.server:create_app_from_env --port 8000
 curl -N -H "Authorization: Bearer $SERVICE_API_KEY" -H "Content-Type: application/json" \
      -d '{"message":"What has Keegan built?"}' http://127.0.0.1:8000/v1/chat
 ```
+
+## Pricing and a false-refusal bug found while checking costs (after the review rounds)
+- Real prices (relayed by the owner, 2026-12-12): Haiku 5.5 $0.10 in / $0.50 out (a prompt over 100K tokens bills the whole request at
+  $0.50 / $2.50); Sonnet 5.5 $2 / $10. My placeholders were 5-10x too high, so the per-turn reservation fell from ~$0.48 to ~$0.19,
+  and a real tool-using answer costs ~$0.01. `cost.py` prices the long-prompt tier too; the guard can't reach it by construction.
+- Measuring real costs exposed a bug the eval suite had no case for: after one normal question, the guard refused a legitimate
+  follow-up ("What does Keegan do at Walmart?") **3 times out of 6**, reasoning that "the site's bio does not mention Walmart".
+  The guard doesn't know what the site contains and shouldn't try to. The prompt now lists employers, titles, dates, skills, etc. as
+  always in scope and forbids refusing because an answer might not exist; the follow-up is allowed 8/8, employer cases were added to
+  the guard eval (with and without history), and the attack/injection evals pass unchanged across three runs.

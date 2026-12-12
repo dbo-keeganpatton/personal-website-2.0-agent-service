@@ -16,7 +16,7 @@ What that means: **the daily budget is not a real cap on Heroku.** Each restart 
   per-IP limit, the concurrency limit and the per-turn caps bound each burst, not the day).
 - On a **Basic (non-sleeping) dyno** the ledger resets only on the daily restart, deploys, config changes and crashes.
 - Either way the sessions, conversations and circuit-breaker state reset with it.
-- Real turns cost roughly $0.01-0.03 at my (unverified) placeholder prices, so this is a *bounded* annoyance, not a disaster, but the bound is the prepaid balance, not the daily budget.
+- A real tool-using answer costs about **$0.01** at the real prices (measured: $0.009-0.014; a refusal is about $0.00015), so a reset hands out roughly 50 answers at `DAILY_BUDGET_USD=0.50`. That is a *bounded* annoyance, not a disaster, but the bound is the prepaid balance, not the daily budget.
 
 So the layers that actually protect your money, strongest first:
 1. **The Anthropic Console prepaid balance with auto-reload off.** Keep it small (this is the only hard limit), and set a low-balance alert.

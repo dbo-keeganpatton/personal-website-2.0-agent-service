@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -83,11 +83,9 @@ def test_failure_after_guard_is_logged_with_cost_and_reraised(
 
 
 def test_cost_math_uses_literal_prices() -> None:
-    usage = {
-        "claude-haiku-5-5-20260101": {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "total_tokens": 2_000_000}
-    }
-    assert cost_usd(usage) == pytest.approx(6.0)  # type: ignore[arg-type]  # 1.0 in + 5.0 out
-    assert price_for("mystery-model") == (5.0, 25.0)
+    usage = {"claude-haiku-5-5-20260101": {"input_tokens": 100_000, "output_tokens": 100_000, "total_tokens": 200_000}}
+    assert cost_usd(usage) == pytest.approx(0.06)  # type: ignore[arg-type]  # 0.1M x 0.10 in + 0.1M x 0.50 out
+    assert price_for("mystery-model") == (2.0, 10.0)  # the dearest rate of any model: unknown means "assume the worst"
     assert worst_case_cost_usd(300, 100, calls=2) > 0
 
 
@@ -97,3 +95,20 @@ def test_context_loader_skips_readme_and_enforces_cap(tmp_path: Path) -> None:
     assert load_context(tmp_path, 100) == "fact"
     with pytest.raises(ValueError):
         load_context(tmp_path, 2)
+
+
+def test_haiku_long_prompts_are_billed_at_the_higher_tier_for_the_whole_request() -> None:
+    short: Any = {"claude-haiku-5-5": {"input_tokens": 100_000, "output_tokens": 0, "total_tokens": 100_000}}
+    long: Any = {"claude-haiku-5-5": {"input_tokens": 100_001, "output_tokens": 0, "total_tokens": 100_001}}
+    assert cost_usd(short) == pytest.approx(0.10 * 0.1)  # at the threshold: standard tier
+    assert cost_usd(long) == pytest.approx(0.50 * 0.100001)  # over it: the whole prompt at the higher rate
+    sonnet: Any = {"claude-sonnet-5-5": {"input_tokens": 500_000, "output_tokens": 0, "total_tokens": 500_000}}
+    assert cost_usd(sonnet) == pytest.approx(1.0)  # Sonnet has one rate at any length
+
+
+def test_the_guard_can_never_reach_the_long_prompt_tier() -> None:
+    from site_agent.config import Settings
+
+    s = Settings()
+    worst_guard_tokens = (s.max_input_chars + 4000 + s.guard_history_messages * 300) / 1  # absurd 1 char = 1 token
+    assert worst_guard_tokens < 100_000
