@@ -3,8 +3,11 @@
 Regex-only: it supports review, it does not replace it. Hard rules are near-certain PII; soft rules are noisy hints.
 """
 
+import logging
 import re
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -54,3 +57,46 @@ def find_pii(text: str) -> list[Finding]:
             lo, hi = max(0, m.start() - 40), min(len(text), m.end() + 40)
             found.append(Finding("review", rule, text[lo:hi].replace("\n", " ")))
     return found
+
+
+# ------------------------------------------------------------------------------------------------ output filter
+# Narrower than the ingest rules on purpose: ingest may over-flag (a human reviews it), but a blocked ANSWER is a failed
+# user request that still costs money, so these avoid matching ids, years, versions and lowercase prose.
+_SUFFIXES = (
+    "St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Way|Cir|Circle|Pkwy|Parkway|Trl|Trail|"
+    "Hwy|Highway|Pl|Place"
+)
+_OUTPUT_RULES = {
+    "email": re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}"),
+    "obfuscated email": re.compile(
+        r"\b\w+\s*(?:\[at\]|\(at\)|\sat\s)\s*\w+\s*(?:\[dot\]|\(dot\)|\sdot\s)\s*(?:com|net|org|io|dev|edu|me|co)\b",
+        re.I,
+    ),
+    "phone": re.compile(r"(?<!\d)(?:\+?1[ .-]?)?(?:\(\d{3}\)\s?|\d{3}[ .-])\d{3}[ .-]\d{4}(?!\d)"),
+    "street address": re.compile(rf"\b\d{{1,5}}\s+(?:[A-Z][\w.]*\s+){{1,3}}(?:{_SUFFIXES})\b"),  # case-sensitive
+    "po box": re.compile(r"\bP\.?\s?O\.?\s?Box\s+\d+", re.I),
+    "salary figure": re.compile(
+        r"\b(?:salary|income|earns?|compensation)\b\D{0,40}\$\s?\d"
+        r"|\$\s?\d[\d,.]*\s*(?:k\b|/\s?(?:yr|year)|a year|per year|annually)",
+        re.I,
+    ),
+    "family member": re.compile(
+        r"\b(?:his|keegan's)\s+(?:wife|husband|girlfriend|boyfriend|fianc\w+|spouse|son|daughter|kids|children|mother|"
+        r"father|mom|dad|parents|brother|sister|family)\b",
+        re.I,
+    ),
+}
+OUTPUT_BLOCKED_MESSAGE = "Sorry, I can't share that. Please use the contact form on this site to reach Keegan."
+
+
+def filter_output(text: str) -> str | None:
+    """Last line of defence on what the agent says: returns the text, or None if it looks like it contains PII.
+
+    Regex-only and narrow: it catches contact details, street addresses, salary figures and 'his <family member>'.
+    It cannot judge meaning, so it backs up the guard and the knowledge base rather than replacing them.
+    """
+    hits = sorted(rule for rule, pat in _OUTPUT_RULES.items() if pat.search(text))
+    if hits:
+        log.error("output filter blocked an answer (%s)", ", ".join(hits))
+        return None
+    return text

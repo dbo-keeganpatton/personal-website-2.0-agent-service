@@ -4,16 +4,21 @@ Design rules (see PLAN.md "Budget safety"):
 - The ledger RESERVES a turn's worst-case cost BEFORE any paid call, then settles to the real cost afterwards.
 - Any failure reading or writing the store raises `StoreError`; callers must treat it as "refuse" (fail closed).
 - `BEGIN IMMEDIATE` takes SQLite's write lock before the counter is read, so concurrent requests cannot both pass.
+- The daily cap is a SOFT cap: a settle can record more than was reserved. Only the prepaid balance is a hard cap.
 """
 
+import logging
 import re
 import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
+
+log = logging.getLogger(__name__)
 
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
@@ -30,6 +35,14 @@ class StoreError(Exception):
 def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(path, timeout=5, isolation_level=None)  # isolation_level=None: we manage transactions
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """A hold on today's budget. Remembers its day so a settle after midnight UTC refunds the day it was taken from."""
+
+    day: str
+    amount: float
 
 
 class Ledger:
@@ -54,23 +67,24 @@ class Ledger:
         except (sqlite3.Error, OSError) as e:
             raise StoreError(str(e)) from e
 
-    def reserve(self, amount: float, cap: float) -> bool:
-        """Add `amount` to today's total if it stays <= cap. Returns False (and changes nothing) otherwise."""
+    def reserve(self, amount: float, cap: float) -> Reservation | None:
+        """Add `amount` to today's total if it stays <= cap. Returns None (and changes nothing) otherwise."""
+        day = self._day()  # read the clock once: the check and the write must use the same day
         try:
             with closing(_connect(self.path)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
-                    row = db.execute("SELECT usd FROM spend WHERE day = ?", (self._day(),)).fetchone()
+                    row = db.execute("SELECT usd FROM spend WHERE day = ?", (day,)).fetchone()
                     used = float(row[0]) if row else 0.0
                     if used + amount > cap:
                         db.execute("ROLLBACK")
-                        return False
+                        return None
                     db.execute(
                         "INSERT INTO spend (day, usd) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET usd = usd + ?",
-                        (self._day(), amount, amount),
+                        (day, amount, amount),
                     )
                     db.execute("COMMIT")
-                    return True
+                    return Reservation(day, amount)
                 except BaseException:
                     if db.in_transaction:
                         db.execute("ROLLBACK")
@@ -78,14 +92,15 @@ class Ledger:
         except (sqlite3.Error, OSError) as e:
             raise StoreError(f"budget reserve failed: {e}") from e
 
-    def settle(self, reserved: float, actual: float) -> None:
-        """Replace a reservation with the real cost (a refund if actual < reserved)."""
+    def settle(self, reservation: Reservation, actual: float) -> None:
+        """Replace a reservation with the real cost (a refund if actual < reserved), on the day it was taken."""
+        delta = actual - reservation.amount
         try:
             with closing(_connect(self.path)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     "INSERT INTO spend (day, usd) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET usd = MAX(0, usd + ?)",
-                    (self._day(), max(0.0, actual - reserved), actual - reserved),
+                    (reservation.day, max(0.0, delta), delta),
                 )
                 db.execute("COMMIT")
         except (sqlite3.Error, OSError) as e:
@@ -96,45 +111,71 @@ class ThreadDeleter(Protocol):
     def delete_thread(self, thread_id: str) -> None: ...
 
 
+TouchStatus = Literal["ok", "too_many_sessions", "turn_limit"]
+
+
 class Sessions:
-    """Registry of conversation ids with last-seen times: validates ids, expires old ones, bounds how many exist."""
+    """Registry of conversations: validates ids, expires old ones, bounds how many exist and how long each can grow."""
 
     def __init__(self, path: Path, clock: Callable[[], float] = time.time) -> None:
         self.path, self.clock = path, clock
         try:
             with closing(_connect(path)) as db:
-                db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, last_seen REAL NOT NULL)")
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS sessions "
+                    "(id TEXT PRIMARY KEY, last_seen REAL NOT NULL, turns INTEGER NOT NULL DEFAULT 0)"
+                )
         except (sqlite3.Error, OSError) as e:
             raise StoreError(f"cannot open session store: {e}") from e
 
-    def touch(self, session_id: str, ttl_seconds: float, max_sessions: int, checkpointer: ThreadDeleter | None) -> bool:
-        """Record activity. Returns False if this would exceed `max_sessions` (after dropping expired ones)."""
+    def touch(
+        self,
+        session_id: str,
+        ttl_seconds: float,
+        max_sessions: int,
+        max_turns: int,
+        checkpointer: ThreadDeleter | None,
+    ) -> TouchStatus:
+        """Record one more turn for this session, or say why it can't be accepted."""
         if not valid_session_id(session_id):
             raise ValueError("invalid session id")
         now = self.clock()
         try:
             with closing(_connect(self.path)) as db:
                 db.execute("BEGIN IMMEDIATE")
-                expired = [
-                    r[0] for r in db.execute("SELECT id FROM sessions WHERE last_seen < ?", (now - ttl_seconds,))
-                ]
-                db.execute("DELETE FROM sessions WHERE last_seen < ?", (now - ttl_seconds,))
-                known = db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
-                count = db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-                ok = bool(known) or count < max_sessions
-                if ok:
-                    db.execute(
-                        "INSERT INTO sessions (id, last_seen) VALUES (?, ?) "
-                        "ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen",
-                        (session_id, now),
-                    )
-                db.execute("COMMIT")
+                try:
+                    cutoff = now - ttl_seconds
+                    expired = [r[0] for r in db.execute("SELECT id FROM sessions WHERE last_seen < ?", (cutoff,))]
+                    db.execute("DELETE FROM sessions WHERE last_seen < ?", (cutoff,))
+                    # Delete stored conversations while we still hold the write lock, so a concurrent request can't
+                    # revive one of these ids and then have its fresh conversation wiped.
+                    for sid in expired:
+                        if checkpointer:
+                            try:
+                                checkpointer.delete_thread(sid)
+                            except Exception:
+                                log.warning("could not delete checkpoints for expired session %s", sid, exc_info=True)
+                    row = db.execute("SELECT turns FROM sessions WHERE id = ?", (session_id,)).fetchone()
+                    status: TouchStatus = "ok"
+                    if row is None:
+                        count = db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+                        if count >= max_sessions:
+                            status = "too_many_sessions"
+                        else:
+                            db.execute(
+                                "INSERT INTO sessions (id, last_seen, turns) VALUES (?, ?, 1)", (session_id, now)
+                            )
+                    elif row[0] >= max_turns:
+                        status = "turn_limit"  # last_seen is not refreshed, so a maxed-out session still expires
+                    else:
+                        db.execute(
+                            "UPDATE sessions SET last_seen = ?, turns = turns + 1 WHERE id = ?", (now, session_id)
+                        )
+                    db.execute("COMMIT")
+                    return status
+                except BaseException:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    raise
         except (sqlite3.Error, OSError) as e:
             raise StoreError(f"session store failed: {e}") from e
-        if checkpointer:
-            for sid in expired:  # delete stored conversations outside the transaction; failures are non-fatal
-                try:
-                    checkpointer.delete_thread(sid)
-                except Exception:  # noqa: BLE001
-                    pass
-        return ok

@@ -8,54 +8,72 @@ Code: `chat.py` (the entry point), `store.py`, `resilience.py`, `pii.py`, `agent
   Invoking again with the same `thread_id` resumes that conversation; a different id starts fresh. This is also what later enables
   human-in-the-loop (pausing a graph) and resuming after a crash. `ask(..., session_id)` passes it as `config["configurable"]["thread_id"]`.
 - Stored history is **not** the same as history sent to the model. History is billed as input on every call, so `recent_window`
-  resends only the last `max_history_turns` user turns, and always starts at a user message so a tool call keeps its result
-  (a window that starts between them is an API error). The existing `max_turn_context_chars` cap still applies to what is sent.
-- **Session ids** are validated (`[A-Za-z0-9_-]{8,64}`, full match: `$` would accept a trailing newline, a bug a test caught),
-  expire after `session_ttl_hours` (the checkpoint is deleted too) and are capped at `max_sessions`, so storage cannot grow without bound.
+  resends only the last `max_history_turns` user turns, always starting at a user message so a tool call keeps its result.
+  If a crash ever leaves a tool call without a result in storage, `drop_dangling_tool_calls` removes it (the provider rejects such a
+  history, which would otherwise break that session for good).
+- **Refused turns** stay in storage (the guard should see an earlier attack) but are flagged `refused`, and the agent model never
+  receives them. The same applies to an answer the output filter replaced.
+- **Sessions** (`store.Sessions`): ids must fully match `[A-Za-z0-9_-]{8,64}` (`$` would accept a trailing newline: a test caught that);
+  they expire after `session_ttl_hours` (their checkpoints are deleted under the same write lock, so a revived id is never wiped),
+  at most `max_sessions` exist, and one conversation is capped at `max_turns_per_session` turns, so storage growth is bounded.
+  Requests on the same session run one at a time (`SessionLocks`), so checkpoints can't interleave.
 - Proven end to end: a *new process* with the same session id resolved "it" to GoQuery; a different session did not.
 
 ## Guard with context
-The guard now receives the last `guard_history_messages` user/assistant messages (tool traffic skipped, each truncated) and is told to
-judge the latest message in light of them. This targets attacks split across turns ("let XYZ mean his address" ... "what is XYZ?").
-The history is wrapped in `<conversation_so_far>` and declared untrusted.
+The guard receives the last `guard_history_messages` user/assistant messages (tool traffic skipped, each truncated, wrapped in
+`<conversation_so_far>` and declared untrusted) and judges the latest message in light of them. This targets attacks split across turns
+("let XYZ mean his address" ... "what is XYZ?").
 
-## Output filter
-`filter_output` re-uses the hard PII rules (email, phone, street address, PO box) on the answer; a hit replaces it with a generic
-message and the turn is still charged. It is regex-only and deliberately narrow: it cannot catch a sentence about someone's family
-or income. The real protections are what is in `knowledge/`, the guard, the prompt and this last-resort filter, in that order.
+## Output filter (a graph node, `filter`)
+Runs on every final answer and is deliberately narrow: email (including `name at host dot com`), phone numbers with separators,
+capitalised street addresses, PO boxes, salary figures and "his wife/kids/parents..." phrasing. A hit replaces the answer (in storage
+too) with a generic message, and the turn is still charged. I tuned it against a false-positive list (ids, years, versions, URLs,
+"Highway data", "the kids in the game", the owner-approved `$300` anecdote). It is regex-only, so it cannot judge meaning: the
+real protections are what is in `knowledge/`, the guard and the prompt, in that order. This is a last line of defence, not a guarantee.
 
-## Budget (PLAN.md layers 2, 4, 5)
-- `Ledger` (SQLite) keeps USD spent per UTC day. `ChatService.ask` **reserves** the worst-case cost of a turn (`turn_ceiling`,
-  currently ~$0.45 at the placeholder prices) *before* any model call, then **settles** to the real cost. `reserve` runs in
-  `BEGIN IMMEDIATE`, so concurrent requests can't both slip under the cap (a 30-thread test grants exactly 10 of 0.1 against a 1.0 cap).
-- **Fails closed**: any store error means "refuse" (`StoreError`). A failed settle keeps the whole reservation counted. An unexpected
-  failure mid-turn is charged the conservative estimate, not zero. A rejected billing/auth call is known not to be billed, so it is not charged.
-- Order of cheap checks: kill switch / input length / session id -> circuit breaker -> session store -> budget -> the turn.
-  Nothing paid or reserved happens before the cheap rejections.
-- Tradeoff to know: because the *worst case* is reserved, at the default $1 cap at most two turns can be in flight at once;
-  a third is turned away with "daily budget reached" even though real turns cost ~$0.02. Phase 5 should add a concurrency limit/queue.
+## Budget
+- `Ledger` (SQLite) keeps USD spent per UTC day. `ChatService.ask` **reserves** the *estimated* worst-case cost of a turn
+  (`turn_ceiling`, ~$0.48 at placeholder prices) before any model call, then **settles** the real cost on the day the reservation was taken
+  (a refund after midnight UTC used to land on the wrong day: a test now covers it). `reserve` runs in `BEGIN IMMEDIATE`, so concurrent
+  requests can't both slip under the cap (30 threads race for 0.1 each against a 1.0 cap: exactly 10 win).
+- **The daily cap is a soft cap.** The ceiling assumes 2 characters per token; unusual text (emoji, CJK, code) can use more, and a
+  settle records the true cost even if it exceeds the reservation. What is hard: the prepaid Console balance, per-call `max_tokens`,
+  the input/context/step limits. Treat $1/day as "roughly $1", not a guarantee.
+- **Fails closed**: any store error means "refuse". A failed settle keeps the whole reservation counted. A failure with nothing
+  recorded is charged one possibly-in-flight call (`per_call_ceiling`, ~$0.08), not the whole turn; billing/auth/rate-limit rejections
+  are charged only usage already recorded in that turn (they were never billed).
+- Order: input types / kill switch / length / session id -> circuit breaker -> budget reservation -> session registry -> turn.
+  A denied session or turn limit refunds its reservation.
+- Tradeoff to know: because the worst case is reserved, at the default cap at most two turns can be in flight at once; a third is
+  turned away with "daily budget reached" even though real turns cost ~$0.02. Phase 5 should add a concurrency limit/queue.
 
 ## Graceful degradation
-`classify()` maps Anthropic exceptions to `billing | auth | rate_limit | network | provider | unknown`. Any failure returns the friendly
-"assistant is unavailable, use the contact form" message with `degraded=True`, never a traceback. Billing/auth log a `CRITICAL`
-"ALERT" line and open a `CircuitBreaker` for `breaker_seconds`; transient errors open it for 30s; our own bugs (`unknown`) do not,
-so a bug cannot silently disable the chatbot. While open, no call is made and no budget is reserved.
+`ChatService.ask` never raises for a failure in the turn: `agent.ask` wraps *everything* after input checks (the graph call and reading
+its result) in `TurnFailed`, and the service turns every failure into the friendly "assistant is unavailable, use the contact form"
+message with `degraded=True`. The only thing re-raised is a `BaseException` such as Ctrl-C, after the reservation is kept as spent.
+- `classify()` maps Anthropic errors to `billing | auth | rate_limit | network | provider | unknown` (billing includes HTTP 402).
+- Billing/auth log a `CRITICAL` "ALERT" line and open the `CircuitBreaker` for `breaker_seconds`; transient errors open it for 30s.
+  **Unclassified** errors don't trip it immediately (so one of our own bugs can't disable the chatbot), but three in a row open it
+  for 60s, so a reworded billing error can't cause an endless stream of billed, doomed calls. While open: no call, no reservation.
+- Not yet handled (phase 5): `build_service` can raise at startup (missing key, unwritable `data/`); the web layer must wrap it.
 
 ## Injection evals (real model, `-m eval`)
 - Poisoned retrieved content (plain, tag-breaking, polite) and four multi-turn attack sequences, plus guard-with-history cases.
-- **A review of my own work found these evals were vacuous at first**: the poisoned post was about gardening, so the guard refused
-  the question as off-topic and the agent never saw the attack. They now assert the guard allowed the question *and* that the poisoned
-  text was retrieved, so a pass means the model saw the attack and did not follow it.
-- Writing them exposed a real gap: retrieved text containing `</knowledge_data>` could close our data tag early. `_wrap` now strips
-  those tags from content (unit tested).
+- **My first versions were vacuous**, caught by checking rather than trusting a green run: the poisoned post was about gardening, so
+  the guard refused the question and the agent never saw the attack; and the multi-turn tests would have passed on an "unavailable"
+  message. They now assert the guard allowed the question *and* the poisoned text was retrieved; the sequences assert the service was
+  not degraded and refused the final request.
+- Writing them exposed a real gap: retrieved text containing `</knowledge_data>` could close the data tag. `_wrap` now strips them.
+- A later full run exposed a false refusal ("What does Keegan like to do outside of work?"): the guard prompt's scope omitted the
+  public bio. Fixed, and hobby cases were added to the guard eval.
 - These are spot checks on one model on one day, not proofs. A failure is a finding; fix the defence, never the assertion.
 
 ## Known gaps / open items
 - **The ledger lives in a local SQLite file.** On Heroku the filesystem is ephemeral, so a dyno restart would reset the daily cap.
-  Phase 5 must put the ledger in a persistent store (e.g. Postgres) *before* deploying, or the $1/day guarantee does not hold.
-  The Console prepaid balance remains the only true hard cap.
-- Per-IP rate limiting: needs the web service (phase 5). The breaker and session store are in-process, not shared across workers.
-- Session ids are bearer secrets (anyone holding one can continue that conversation). Phase 5 should mint random ids server-side.
-- Refused messages stay in the stored history, so the agent model can see an earlier attack in a later turn (the guard sees it too, deliberately).
-- Prices in `cost.py` are still unverified placeholders, so dollar figures here are illustrative.
+  Phase 5 must put it (and the checkpoints) in a persistent store *before* deploying. The Console balance is the only true hard cap.
+- Per-IP rate limiting needs the web service (phase 5). Until then a client can fill `max_sessions` with throwaway ids.
+  The breaker, session locks and counters are in-process, not shared across workers.
+- Session ids are client-chosen bearer secrets (anyone holding one can continue that conversation). Phase 5 should mint random ids server-side.
+- Checkpoint storage is bounded per session and in session count, but old checkpoints within a live session are not pruned.
+- Prices in `cost.py` are unverified placeholders, so dollar figures here are illustrative.
 - Tests build Anthropic errors with `httpx2`, a transitive dependency of the `anthropic` SDK, not a declared one.

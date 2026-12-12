@@ -15,6 +15,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (1.0, 5.0),
     "claude-sonnet-5-5": (5.0, 25.0),
 }
+CHARS_PER_TOKEN = 2.0
 _WORST_CASE = (max(i for i, _ in PRICES.values()), max(o for _, o in PRICES.values()))
 
 
@@ -34,9 +35,10 @@ def cost_usd(usage_by_model: Mapping[str, UsageMetadata]) -> float:
 
 
 def worst_case_cost_usd(input_chars: int, max_output_tokens: int, calls: int) -> float:
-    """Upper-bound estimate used when real usage is missing. Assumes 1 token per 3 chars, worst-case prices."""
+    """Upper-bound estimate used when real usage is missing: 2 chars per token (English is ~4, code/CJK/emoji less),
+    worst-case prices. Real usage is always what gets recorded; this only sizes reservations and fallbacks."""
     in_price, out_price = _WORST_CASE
-    return calls * ((input_chars / 3) * in_price + max_output_tokens * out_price) / 1e6
+    return calls * ((input_chars / CHARS_PER_TOKEN) * in_price + max_output_tokens * out_price) / 1e6
 
 
 PROMPT_OVERHEAD_CHARS = 4000  # system prompt + tool schemas, generously

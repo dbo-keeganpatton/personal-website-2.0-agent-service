@@ -26,7 +26,9 @@ def classify(exc: BaseException) -> ErrorKind:
         return "rate_limit"
     if isinstance(exc, anthropic.APITimeoutError | anthropic.APIConnectionError):
         return "network"
-    if isinstance(exc, anthropic.BadRequestError) and "credit balance" in str(exc).lower():
+    if isinstance(exc, anthropic.APIStatusError) and exc.status_code == 402:
+        return "billing"
+    if isinstance(exc, anthropic.BadRequestError) and any(w in str(exc).lower() for w in ("credit balance", "billing")):
         return "billing"
     if isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500:
         return "provider"
@@ -60,3 +62,8 @@ def log_failure(kind: ErrorKind, exc: BaseException) -> None:
         log.critical("ALERT: provider %s error, the owner must act (top up credits / check the API key): %s", kind, exc)
     else:
         log.error("provider failure (%s): %s", kind, exc)
+
+
+def charge_recorded_only(kind: ErrorKind) -> bool:
+    """These rejections happen before any model work, so only usage already recorded in the turn is billable."""
+    return kind in ("billing", "auth", "rate_limit")

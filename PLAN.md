@@ -26,7 +26,7 @@ real-model evals never run in CI on fork PRs; the Anthropic balance stays small 
 ## Budget safety (hard requirement: spend must never exceed the prepaid balance)
 Layers, strongest first:
 1. Anthropic Console: prepaid balance, auto-reload OFF, workspace spend limit if available, low-balance alert. (Only true hard cap.)
-2. Global daily budget: persisted counter, reserve worst-case cost BEFORE each call, fail closed if counter unreadable.
+2. Global daily budget: persisted counter, reserve estimated worst-case cost BEFORE each call, fail closed if counter unreadable. A SOFT cap (settles record true cost; estimates can be low for unusual text).
 3. Per-IP rate limit (stops single abusers, not distributed ones).
 4. Per-turn caps: `max_tokens`, input length, `recursion_limit`/max tool calls.
 5. Kill switch env var.

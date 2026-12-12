@@ -40,6 +40,30 @@ class RaisingModel(ScriptedModel):
         raise self.error
 
 
+class FailAfterModel(ScriptedModel):
+    """Plays its scripted replies, then raises `error` on every further call (a provider that dies mid-turn)."""
+
+    error: Any = None
+    calls_made: int = 0
+    allow: int = 1
+
+    def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
+        self.calls_made += 1
+        if self.calls_made > self.allow:
+            raise self.error
+        return super().invoke(input, config, **kwargs)
+
+
+def sequence_guard(*decisions: Literal["allow", "refuse"]) -> Runnable:
+    """A guard that returns the given decisions in order (then the last one forever)."""
+    remaining = list(decisions)
+
+    def decide(_: Any) -> GuardVerdict:
+        return GuardVerdict(decision=remaining.pop(0) if len(remaining) > 1 else remaining[0], reason="test")
+
+    return build_guard_chain(RunnableLambda(decide))
+
+
 def recording(*replies: AIMessage) -> RecordingModel:
     return RecordingModel(messages=iter(replies), calls=[])
 

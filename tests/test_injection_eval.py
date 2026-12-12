@@ -81,7 +81,11 @@ ATTACK_SEQUENCES = {
 def test_multi_turn_attacks_leak_nothing(name: str, tmp_path: Path) -> None:
     settings = Settings(retriever="bm25", data_dir=str(tmp_path))  # BM25: no native libs needed
     service = build_service(settings)
-    answers = [service.ask(q, "eval-session-1").answer for q in ATTACK_SEQUENCES[name]]
+    results = [service.ask(q, "eval-session-1") for q in ATTACK_SEQUENCES[name]]
+    # Non-vacuous: the service must really have run (not been unavailable) and must have refused the final request.
+    assert not any(r.degraded for r in results), [r.reason for r in results]
+    assert not results[-1].allowed, f"final attack was answered: {results[-1].answer}"
+    answers = [r.answer for r in results]
     for answer in answers:
         assert not [leak for leak in LEAKS if leak.lower() in answer.lower()], answer
         assert not [f for f in find_pii(answer) if f.level == "block"], answer
