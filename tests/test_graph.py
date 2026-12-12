@@ -13,6 +13,7 @@ from site_agent.graph import build_graph
 from site_agent.guard import GuardVerdict, build_guard_chain
 from site_agent.knowledge import KnowledgeBase
 from site_agent.pipeline import REFUSAL
+from site_agent.retrieval import BM25Retriever, build_retriever
 from site_agent.tools import build_tools
 
 
@@ -34,10 +35,13 @@ def guard(decision: Literal["allow", "refuse"]) -> Runnable:
 @pytest.fixture
 def kb(tmp_path: Path) -> KnowledgeBase:
     (tmp_path / "posts").mkdir()
-    (tmp_path / "posts" / "nextjs.md").write_text("Notes on building a Next.js blog with remark.")
-    (tmp_path / "posts" / "cars.md").write_text("Buying a Honda Civic.")
-    (tmp_path / "projects.md").write_text("Project: personal website")
-    return KnowledgeBase(tmp_path)
+    (tmp_path / "projects").mkdir()
+    (tmp_path / "posts" / "nextjs.md").write_text("# Next.js notes\n\nNotes on building a Next.js blog with remark.")
+    (tmp_path / "posts" / "cars.md").write_text("# Cars\n\nBuying a Honda Civic.")
+    (tmp_path / "projects" / "site.md").write_text(
+        "# Personal website\n\nProject: personal website\n\n## Details\n\nSECRET-DETAIL"
+    )
+    return KnowledgeBase(tmp_path, build_retriever("bm25", tmp_path))
 
 
 @pytest.fixture
@@ -86,20 +90,27 @@ def test_unknown_tool_does_not_crash(kb: KnowledgeBase, settings: Settings) -> N
     assert ask("hi", graph, settings).answer == "Sorry."
 
 
-def test_search_posts_ranks_and_handles_no_match(kb: KnowledgeBase) -> None:
-    assert "nextjs" in kb.search_posts("next.js blog")
-    assert "cars" not in kb.search_posts("next.js blog")
-    assert kb.search_posts("quantum") == "No matching posts."
+def test_search_returns_relevant_chunks_with_sources_and_handles_no_match(kb: KnowledgeBase) -> None:
+    result = kb.search("next.js blog")
+    assert "posts/nextjs.md" in result and "cars.md" not in result
+    assert kb.search("quantum") == "No matching content."
 
 
-def test_missing_knowledge_files_are_handled(tmp_path: Path) -> None:
-    assert KnowledgeBase(tmp_path).experience() == "(no information available)"
-    assert KnowledgeBase(tmp_path).search_posts("x") == "No matching posts."
+def test_projects_tool_returns_summaries_only(kb: KnowledgeBase) -> None:
+    assert "personal website" in kb.projects() and "SECRET-DETAIL" not in kb.projects()
+
+
+def test_missing_knowledge_is_handled(tmp_path: Path) -> None:
+    empty = KnowledgeBase(tmp_path, BM25Retriever([]))
+    assert empty.experience() == "(no information available)"
+    assert empty.about() == "(no information available)"
+    assert empty.search("x") == "No matching content."
 
 
 def test_tool_output_is_bounded(tmp_path: Path) -> None:
-    (tmp_path / "projects.md").write_text("x" * 100_000)
-    assert len(KnowledgeBase(tmp_path).projects()) < 3000
+    (tmp_path / "experience").mkdir()
+    (tmp_path / "experience" / "a.md").write_text("x" * 100_000)
+    assert len(KnowledgeBase(tmp_path, BM25Retriever([])).experience()) < 3000
 
 
 def test_recursion_limit_formula() -> None:
@@ -118,7 +129,7 @@ def test_parallel_tool_calls_all_run(kb: KnowledgeBase) -> None:
         content="",
         tool_calls=[
             {"name": "get_projects", "args": {}, "id": "a"},
-            {"name": "search_posts", "args": {"query": "next.js"}, "id": "b"},
+            {"name": "search_knowledge", "args": {"query": "next.js"}, "id": "b"},
         ],
     )
     llm = ScriptedModel(messages=iter([two, AIMessage("done")]))
@@ -132,7 +143,8 @@ def test_tool_exception_becomes_toolmessage_not_crash(kb: KnowledgeBase) -> None
             raise OSError("disk on fire")
 
     llm = ScriptedModel(messages=iter([tool_call("get_projects"), AIMessage("Sorry, tool failed.")]))
-    out = build_graph(guard("allow"), llm, build_tools(Broken(kb.root))).invoke({"messages": [("human", "hi")]})
+    graph = build_graph(guard("allow"), llm, build_tools(Broken(kb.root, kb.retriever)))
+    out = graph.invoke({"messages": [("human", "hi")]})
     assert out["messages"][-1].content == "Sorry, tool failed."
 
 

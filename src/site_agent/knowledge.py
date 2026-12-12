@@ -1,49 +1,46 @@
-"""Knowledge access: a tiny keyword-searchable store over `knowledge/`. Phase 3 replaces search with BM25/embeddings."""
+"""Knowledge access for the agent's tools: whole-document lookups plus retrieval-backed search over `knowledge/`."""
 
-import re
-from dataclasses import dataclass
 from pathlib import Path
 
+from site_agent.retrieval import Retriever
 
-def _tokens(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]{3,}", text.lower()))
-
-
-@dataclass(frozen=True)
-class Doc:
-    name: str
-    text: str
+NOT_FOUND = "(no information available)"
 
 
 class KnowledgeBase:
-    def __init__(self, root: Path, max_chars: int = 2500) -> None:
+    def __init__(self, root: Path, retriever: Retriever, max_chars: int = 2500) -> None:
         """max_chars bounds every tool result: it re-enters the model's context on each loop (input cost)."""
         self.root = root
+        self.retriever = retriever
         self.max_chars = max_chars
 
     def _clip(self, text: str) -> str:
         return text if len(text) <= self.max_chars else text[: self.max_chars] + "\n...[truncated]"
 
-    def _read(self, name: str) -> str:
+    def _docs(self, subdir: str, summary_only: bool = False) -> str:
+        files = sorted((self.root / subdir).glob("*.md"))
+        texts = [f.read_text().split("\n## ", 1)[0] if summary_only else f.read_text() for f in files]
+        return self._clip("\n\n".join(t.strip() for t in texts)) if texts else NOT_FOUND
+
+    def _file(self, name: str) -> str:
         path = self.root / name
-        return self._clip(path.read_text()) if path.is_file() else "(no information available)"
+        return self._clip(path.read_text()) if path.is_file() else NOT_FOUND
 
-    def experience(self) -> str:
-        return self._read("experience.md")
-
-    def projects(self) -> str:
-        return self._read("projects.md")
+    def about(self) -> str:
+        return self._file("about.md")
 
     def contact(self) -> str:
-        return self._read("contact.md")
+        return self._file("contact.md")
 
-    def posts(self) -> list[Doc]:
-        return [Doc(f.stem, f.read_text()) for f in sorted((self.root / "posts").glob("*.md"))]
+    def experience(self) -> str:
+        return self._docs("experience")
 
-    def search_posts(self, query: str, limit: int = 3) -> str:
-        q = _tokens(query)
-        scored = sorted(((len(q & _tokens(d.text)), d) for d in self.posts()), key=lambda s: -s[0])
-        hits = [d for score, d in scored[:limit] if score > 0]
-        if not hits:
-            return "No matching posts."
-        return self._clip("\n\n".join(f"[post: {d.name}]\n{d.text}" for d in hits))
+    def projects(self) -> str:
+        """One summary per project (everything before its first `##` section). Details come from `search`."""
+        return self._docs("projects", summary_only=True)
+
+    def search(self, query: str, k: int = 4) -> str:
+        chunks = self.retriever.search(query, k)
+        if not chunks:
+            return "No matching content."
+        return self._clip("\n\n".join(f"[{c.kind}: {c.source}]\n{c.text}" for c in chunks))

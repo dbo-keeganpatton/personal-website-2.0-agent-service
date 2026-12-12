@@ -12,18 +12,24 @@ def _wrap(text: str) -> str:
 
 def build_tools(kb: KnowledgeBase) -> list[BaseTool]:
     @tool
-    def search_posts(query: str) -> str:
-        """Search Keegan's blog posts by keywords. Use for questions about what he has written or thinks about."""
-        return _wrap(kb.search_posts(query))
+    def search_knowledge(query: str) -> str:
+        """Search everything Keegan has published (blog posts, project write-ups, jobs) for a topic. Use for specific
+        questions: what he wrote about X, how a project works, whether he has used a technology."""
+        return _wrap(kb.search(query))
+
+    @tool
+    def get_about() -> str:
+        """Get Keegan's short bio: who he is, what he does and what he likes outside work."""
+        return _wrap(kb.about())
 
     @tool
     def get_experience() -> str:
-        """Get Keegan's professional experience and skills. Use for questions about jobs, roles, or technologies."""
+        """Get Keegan's full work history with roles, dates and technologies. Use for career questions."""
         return _wrap(kb.experience())
 
     @tool
     def get_projects() -> str:
-        """Get a description of Keegan's projects. Use for questions about what he has built."""
+        """List Keegan's projects with a short summary of each. Use for what he built; search_knowledge for details."""
         return _wrap(kb.projects())
 
     @tool
@@ -31,4 +37,4 @@ def build_tools(kb: KnowledgeBase) -> list[BaseTool]:
         """Get how to contact Keegan. Use when someone wants to reach him or hire him."""
         return _wrap(kb.contact())
 
-    return [search_posts, get_experience, get_projects, get_contact_info]
+    return [search_knowledge, get_about, get_experience, get_projects, get_contact_info]

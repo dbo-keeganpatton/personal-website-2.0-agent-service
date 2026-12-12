@@ -11,7 +11,7 @@ tool calling/agents, evals + observability. Stretch: RAG, memory/persistence, hu
 - Architecture: Python/FastAPI service in this repo; Next.js route proxies to it. (Revisit before phase 5: LangChain.js
   inside Next is the lower-bloat alternative; Python chosen for learning value and docs.)
 - Graph: `guard -> agent (tool loop) -> answer`. Tools: `search_posts`, `get_experience`, `get_projects`, `get_contact_info`.
-- Retrieval: keyword/BM25 first, then local embeddings (`fastembed`, bge-small, index built at image build time). Compare in evals.
+- Retrieval: BM25, local embeddings (`fastembed`, bge-small) and hybrid RRF, compared in `evals/retrieval_cases.json`. Default hybrid. Bake the index into the image in phase 5.
 - Persistence: LangGraph checkpointer keyed by session id (SQLite locally; prod store TBD in phase 5).
 - Observability: local structured logs; LangSmith opt-in via env var.
 - Website changes: feature branch in personal-website-2.0, draft PR when done.
@@ -47,4 +47,5 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 - [x] Scaffold (uv project, config with budget defaults, tooling, git)
 - [x] Phase 1 (docs/phase-1.md). Open: verify prices in cost.py; in-app spend cap arrives in phase 4
 - [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
-- [ ] Phase 3
+- [x] Phase 3 (docs/phase-3.md). Open: owner review of soft-PII findings in knowledge/; index baking in phase 5
+- [ ] Phase 4
