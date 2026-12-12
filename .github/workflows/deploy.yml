@@ -1,0 +1,31 @@
+name: deploy
+
+# MANUAL ONLY. A deploy needs the Heroku app and secrets from docs/deploy.md to exist first, and this repo is public:
+# nothing here runs on push or on pull requests.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+      HEROKU_APP_NAME: ${{ vars.HEROKU_APP_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check configuration
+        run: |
+          test -n "$HEROKU_API_KEY" || { echo "secret HEROKU_API_KEY is not set"; exit 1; }
+          test -n "$HEROKU_APP_NAME" || { echo "variable HEROKU_APP_NAME is not set"; exit 1; }
+      - name: Install Heroku CLI
+        run: npm install --global heroku
+      - name: Log in to the Heroku container registry
+        run: echo "$HEROKU_API_KEY" | docker login --username=_ --password-stdin registry.heroku.com
+      - name: Build, push and release
+        run: |
+          docker build --provenance=false --sbom=false -t "registry.heroku.com/$HEROKU_APP_NAME/web" .
+          docker push "registry.heroku.com/$HEROKU_APP_NAME/web"
+          heroku container:release web --app "$HEROKU_APP_NAME"

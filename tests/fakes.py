@@ -90,3 +90,27 @@ def make_kb(root: Path) -> KnowledgeBase:
         "# Personal website\n\nProject: personal website\n\n## Details\n\nSECRET"
     )
     return KnowledgeBase(root, build_retriever("bm25", root))
+
+
+def build_test_service(tmp_path: Path, settings: Any, llm: Any, decision: Any = "allow") -> Any:
+    """A real ChatService (real ledger/sessions on disk, in-memory checkpointer) around fake models."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from site_agent.chat import ChatService
+    from site_agent.graph import build_graph
+    from site_agent.store import Ledger, Sessions
+    from site_agent.tools import build_tools
+
+    saver = InMemorySaver()
+    graph = build_graph(
+        guard(decision) if isinstance(decision, str) else decision,  # type: ignore[arg-type]
+        llm,
+        build_tools(make_kb(tmp_path / "kb")),
+        settings.max_turn_context_chars,
+        max_agent_steps=settings.max_agent_steps,
+        max_history_turns=settings.max_history_turns,
+        guard_history_messages=settings.guard_history_messages,
+        checkpointer=saver,
+    )
+    db = tmp_path / "data" / "b.sqlite"
+    return ChatService(graph, settings, Ledger(db), Sessions(db), saver)

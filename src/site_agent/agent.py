@@ -1,7 +1,8 @@
 """Run one conversation turn through the graph with per-turn budget guards."""
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 from langchain_core.messages import HumanMessage
@@ -57,7 +58,51 @@ def precheck(question: str, settings: Settings) -> Result | None:
     return None
 
 
-def ask(question: str, graph: CompiledStateGraph, settings: Settings, session_id: str | None = None) -> Result:
+def _stage_after(node: str, update: dict[str, Any] | None) -> str | None:
+    """Map 'this node just finished' to the UI progress hint for what runs next (or None for no change)."""
+    if not update:
+        return None
+    if node == "guard":
+        return "thinking" if update.get("allowed") else None
+    if node == "agent":
+        last = update["messages"][-1] if update.get("messages") else None
+        return "searching" if getattr(last, "tool_calls", None) else "reviewing"
+    if node == "tools":
+        return "thinking"
+    return None
+
+
+def _run_streaming(graph: CompiledStateGraph, payload: dict, config: dict, on_stage: Callable[[str], None]) -> dict:
+    """Run the graph reporting progress. A failing callback must never break the turn."""
+
+    def notify(stage: str) -> None:
+        try:
+            on_stage(stage)
+        except Exception as e:
+            log.error("progress callback failed: %s", type(e).__name__)
+
+    notify("checking")  # the guard is running
+    final: dict | None = None
+    stream: Any = graph.stream(payload, config, stream_mode=["updates", "values"])  # type: ignore[arg-type]
+    for mode, chunk in stream:  # (mode, chunk) pairs; the typed overloads can't express a list of modes
+        if mode == "values":
+            final = chunk
+        else:
+            for node, update in chunk.items():
+                if stage := _stage_after(node, update):
+                    notify(stage)
+    if final is None:
+        raise RuntimeError("graph produced no state")
+    return final
+
+
+def ask(
+    question: str,
+    graph: CompiledStateGraph,
+    settings: Settings,
+    session_id: str | None = None,
+    on_stage: Callable[[str], None] | None = None,
+) -> Result:
     """One turn. Raises only `TurnFailed` (never a bare provider/graph error), so callers can account for spend."""
     early = precheck(question, settings)
     if early:
@@ -70,7 +115,11 @@ def ask(question: str, graph: CompiledStateGraph, settings: Settings, session_id
 
     with get_usage_metadata_callback() as usage:
         try:
-            out = graph.invoke({"messages": [HumanMessage(question)]}, config)  # type: ignore[arg-type]
+            payload = {"messages": [HumanMessage(question)]}
+            if on_stage is None:
+                out = graph.invoke(payload, config)  # type: ignore[arg-type]
+            else:
+                out = _run_streaming(graph, payload, config, on_stage)
             cost = _recorded_or_ceiling(usage.usage_metadata, settings)
             answer = message_text(out["messages"][-1]).strip() or STEP_LIMIT_MESSAGE
             if out.get("limited"):

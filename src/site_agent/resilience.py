@@ -6,7 +6,9 @@ service stops making doomed calls (and stops reserving budget for them) for a fe
 
 import logging
 import time
+import traceback
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 import anthropic
@@ -17,6 +19,14 @@ ErrorKind = Literal["billing", "auth", "rate_limit", "network", "provider", "unk
 UNAVAILABLE_MESSAGE = (
     "The assistant is unavailable right now. You can still reach Keegan through the contact form on this site."
 )
+
+
+def describe(exc: BaseException) -> str:
+    """The exception's type and where it was raised, WITHOUT its message: messages can echo a visitor's text."""
+    frames = traceback.extract_tb(exc.__traceback__)[-3:]
+    where = " <- ".join(f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in reversed(frames)) or "unknown"
+    status = getattr(exc, "status_code", None)
+    return f"{type(exc).__name__}{f' (HTTP {status})' if status else ''} at {where}"
 
 
 def classify(exc: BaseException) -> ErrorKind:
@@ -59,9 +69,10 @@ def trip_seconds(kind: ErrorKind, long_seconds: float) -> float:
 
 def log_failure(kind: ErrorKind, exc: BaseException) -> None:
     if kind in ("billing", "auth"):
+        # These messages are the provider talking about OUR account ("credit balance is too low"), not the visitor.
         log.critical("ALERT: provider %s error, the owner must act (top up credits / check the API key): %s", kind, exc)
     else:
-        log.error("provider failure (%s): %s", kind, exc)
+        log.error("provider failure (%s): %s", kind, describe(exc))
 
 
 def charge_recorded_only(kind: ErrorKind) -> bool:

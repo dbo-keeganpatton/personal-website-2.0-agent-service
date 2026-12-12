@@ -27,6 +27,7 @@ from site_agent.resilience import (
     CircuitBreaker,
     charge_recorded_only,
     classify,
+    describe,
     log_failure,
     trip_seconds,
 )
@@ -85,7 +86,7 @@ class ChatService:
     def _unavailable(self, reason: str, cost: float = 0.0) -> Result:
         return Result(UNAVAILABLE_MESSAGE, False, reason, cost, degraded=True)
 
-    def ask(self, question: str, session_id: str) -> Result:
+    def ask(self, question: str, session_id: str, on_stage: Callable[[str], None] | None = None) -> Result:
         s = self.settings
         if not isinstance(question, str) or not isinstance(session_id, str):
             return Result(REFUSAL, False, "invalid input", 0.0)
@@ -123,11 +124,13 @@ class ChatService:
             return self._unavailable(status.replace("_", " "))
 
         with self.locks.hold(session_id):
-            return self._run(question, session_id, reservation)
+            return self._run(question, session_id, reservation, on_stage)
 
-    def _run(self, question: str, session_id: str, reservation: Reservation) -> Result:
+    def _run(
+        self, question: str, session_id: str, reservation: Reservation, on_stage: Callable[[str], None] | None
+    ) -> Result:
         try:
-            result = run_turn(question, self.graph, self.settings, session_id)
+            result = run_turn(question, self.graph, self.settings, session_id, on_stage)
         except TurnFailed as e:
             charge, kind = (
                 e.cost_usd,
@@ -138,7 +141,6 @@ class ChatService:
                 kind = classify(cause)
                 log_failure(kind, cause)
                 if kind == "unknown":
-                    log.error("unexpected failure in turn", exc_info=cause)
                     self._unknown_failures += 1
                     if self._unknown_failures >= UNKNOWN_FAILURES_BEFORE_TRIP:
                         self.breaker.trip(UNKNOWN_TRIP_SECONDS)
@@ -149,13 +151,15 @@ class ChatService:
                         self.breaker.trip(seconds)
                 # A rejected billing/auth/rate-limit call was never billed; anything else may have been.
                 charge = e.recorded_usd if charge_recorded_only(kind) else e.cost_usd
-            except Exception:
-                log.exception("error while handling a failed turn; using the conservative charge")
+            except Exception as handler_error:
+                log.error(
+                    "error while handling a failed turn (%s); using the conservative charge", describe(handler_error)
+                )
             finally:
                 self._settle(reservation, charge)
             return self._unavailable(f"provider error: {kind}", charge)
-        except Exception:
-            log.exception("unexpected failure outside the graph; charging the whole reservation")
+        except Exception as unexpected:
+            log.error("unexpected failure outside the graph (%s); charging the whole reservation", describe(unexpected))
             self._settle(reservation, reservation.amount)
             return self._unavailable("internal error", reservation.amount)
         except BaseException:  # KeyboardInterrupt etc.: unknown state, keep the money counted, let it propagate

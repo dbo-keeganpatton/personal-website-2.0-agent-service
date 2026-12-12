@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     max_turns_per_session: int = Field(default=40, ge=1)  # caps one conversation's stored checkpoints
     data_dir: str = "data"  # SQLite files: budget ledger, sessions, checkpoints
     breaker_seconds: float = 300.0  # how long to stop calling the provider after a billing/auth error
+    # --- web service (phase 5)
+    service_api_key: str = ""  # shared secret the site's /api/chat route sends as a Bearer token (>= 32 chars to serve)
+    session_secret: str = ""  # signs conversation tokens so clients can't choose or forge session ids (>= 32 chars)
+    rate_limit_per_ip: int = Field(default=20, ge=1)
+    rate_window_seconds: float = 3600.0
+    max_concurrent_turns: int = Field(default=2, ge=1)  # keep <= how many worst-case reservations fit in the daily cap
+    stream_chunk_chars: int = Field(default=40, ge=1)
+    stream_delay_seconds: float = 0.02  # cosmetic pause between answer chunks
     retriever: str = "hybrid"  # bm25 | embeddings | hybrid (the latter two need `nix develop` on NixOS)
     max_turn_context_chars: int = 20000  # total conversation size the agent may resend in one turn
     max_agent_steps: int = 6

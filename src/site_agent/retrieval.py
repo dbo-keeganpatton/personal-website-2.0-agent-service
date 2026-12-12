@@ -127,6 +127,9 @@ class BM25Retriever:
         return [self.chunks[i] for _, i in scored[:k]]
 
 
+EMBED_BATCH_SIZE = 4
+
+
 class EmbeddingRetriever:
     """Semantic search: embed every chunk once, embed the query, return the nearest chunks by cosine similarity.
 
@@ -146,7 +149,8 @@ class EmbeddingRetriever:
 
         class _FastEmbed(Embeddings):
             def embed_documents(self, texts: list[str]) -> list[list[float]]:
-                return [v.tolist() for v in model.embed(texts)]
+                # Small batches: the default (256) pads every chunk and spiked memory by ~400 MB for 53 chunks.
+                return [v.tolist() for v in model.embed(texts, batch_size=EMBED_BATCH_SIZE)]
 
             def embed_query(self, text: str) -> list[float]:
                 return next(iter(model.query_embed(text))).tolist()  # bge expects a query-specific instruction prefix
