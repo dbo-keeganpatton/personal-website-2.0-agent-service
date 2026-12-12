@@ -85,6 +85,8 @@ def test_rate_limiter_memory_is_bounded() -> None:
         ("", "unknown"),
         (None, "unknown"),
         ("1.2.3.4, 5.6.7.8", "unknown"),  # a list is not an address: never trust it as one
+        ("::ffff:1.2.3.4", "1.2.3.4"),  # IPv4-mapped IPv6 is the IPv4 client, not one shared /64 bucket
+        ("::ffff:5.6.7.8", "5.6.7.8"),
     ],
 )
 def test_ip_normalisation(raw: str | None, expected: str) -> None:

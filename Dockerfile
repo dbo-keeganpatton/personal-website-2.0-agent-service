@@ -8,7 +8,10 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 # The optional RETRIEVER=hybrid mode needs this model. Baking it in means the container never downloads anything at runtime.
-RUN .venv/bin/python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='.cache/fastembed')"
+# Not fatal: the default RETRIEVER=bm25 needs no model, so a failure here (e.g. a missing system library) must not block a deploy.
+RUN mkdir -p .cache/fastembed && \
+    (.venv/bin/python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='.cache/fastembed')" \
+    || echo "WARNING: embedding model not baked in; RETRIEVER=hybrid will not work in this image")
 
 # ---- run: no uv, no compilers, not root ----
 FROM python:3.13-slim-bookworm AS runtime

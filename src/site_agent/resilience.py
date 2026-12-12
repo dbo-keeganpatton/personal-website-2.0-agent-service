@@ -29,6 +29,10 @@ def describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}{f' (HTTP {status})' if status else ''} at {where}"
 
 
+def _api_message(exc: BaseException) -> str:
+    return str(getattr(exc, "message", "") or "").strip().lower()
+
+
 def classify(exc: BaseException) -> ErrorKind:
     if isinstance(exc, anthropic.AuthenticationError | anthropic.PermissionDeniedError):
         return "auth"
@@ -38,8 +42,8 @@ def classify(exc: BaseException) -> ErrorKind:
         return "network"
     if isinstance(exc, anthropic.APIStatusError) and exc.status_code == 402:
         return "billing"
-    if isinstance(exc, anthropic.BadRequestError) and any(w in str(exc).lower() for w in ("credit balance", "billing")):
-        return "billing"
+    if isinstance(exc, anthropic.BadRequestError) and _api_message(exc).startswith("your credit balance"):
+        return "billing"  # the provider's own sentence STARTS with this; text echoed from a visitor would not
     if isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500:
         return "provider"
     return "unknown"
@@ -69,8 +73,10 @@ def trip_seconds(kind: ErrorKind, long_seconds: float) -> float:
 
 def log_failure(kind: ErrorKind, exc: BaseException) -> None:
     if kind in ("billing", "auth"):
-        # These messages are the provider talking about OUR account ("credit balance is too low"), not the visitor.
-        log.critical("ALERT: provider %s error, the owner must act (top up credits / check the API key): %s", kind, exc)
+        # The kind alone says what to do; the provider's message is never logged (it could echo visitor text).
+        log.critical(
+            "ALERT: provider %s error, the owner must act (top up credits / check the API key): %s", kind, describe(exc)
+        )
     else:
         log.error("provider failure (%s): %s", kind, describe(exc))
 

@@ -8,24 +8,45 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-latest
-    env:
-      HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-      HEROKU_APP_NAME: ${{ vars.HEROKU_APP_NAME }}
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run pyright
+      - run: uv run pytest
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    # Create this environment in the repo settings and add required reviewers / restrict it to `main`: without that,
+    # anyone with write access can dispatch a modified copy of this workflow from a branch and read the secret.
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Heroku CLI
+        run: npm install --global heroku
+      # The Heroku token is exposed ONLY to the steps that need it, not to the CLI install above (third-party install scripts).
       - name: Check configuration
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ vars.HEROKU_APP_NAME }}
         run: |
           test -n "$HEROKU_API_KEY" || { echo "secret HEROKU_API_KEY is not set"; exit 1; }
           test -n "$HEROKU_APP_NAME" || { echo "variable HEROKU_APP_NAME is not set"; exit 1; }
-      - name: Install Heroku CLI
-        run: npm install --global heroku
-      - name: Log in to the Heroku container registry
-        run: echo "$HEROKU_API_KEY" | docker login --username=_ --password-stdin registry.heroku.com
       - name: Build, push and release
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ vars.HEROKU_APP_NAME }}
         run: |
+          echo "$HEROKU_API_KEY" | docker login --username=_ --password-stdin registry.heroku.com
           docker build --provenance=false --sbom=false -t "registry.heroku.com/$HEROKU_APP_NAME/web" .
           docker push "registry.heroku.com/$HEROKU_APP_NAME/web"
           heroku container:release web --app "$HEROKU_APP_NAME"

@@ -351,3 +351,196 @@ def test_sse_encoding_is_one_json_line_even_with_newlines_in_the_text() -> None:
     raw = sse("delta", {"text": "line1\nline2\n\nline4"}).decode()
     assert raw.count("\n\n") == 1 and raw.endswith("\n\n")  # the only blank line is the event terminator
     assert parse_sse(raw) == [("delta", {"text": "line1\nline2\n\nline4"})]
+
+
+# ------------------------------------------------------------------- second review: regressions
+
+
+def test_visitor_text_containing_billing_words_is_neither_billing_nor_logged(
+    tmp_path: Path, settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    echo = anthropic.BadRequestError(
+        "messages.0.content: invalid ZEBRA-QUOKKA-12345 billing credit balance",
+        response=httpx2.Response(400, request=httpx2.Request("POST", "http://x")),
+        body=None,
+    )
+    client = make_client(tmp_path, settings, RaisingModel(messages=iter([]), error=echo))
+    with caplog.at_level(logging.DEBUG):
+        post(client, {"message": "ZEBRA-QUOKKA-12345 billing credit balance"})
+        post(client, {"message": "again"})
+    assert not client.app.state.slots.active  # type: ignore[attr-defined]
+    assert "ALERT" not in caplog.text  # a visitor must not be able to raise the owner's billing alarm...
+    assert_no_private_material(caplog.text)
+    assert client.app.state.limiter is not None  # type: ignore[attr-defined]
+
+
+def test_the_real_billing_message_still_raises_the_alert_without_logging_the_message(
+    tmp_path: Path, settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    real = anthropic.BadRequestError(
+        "Your credit balance is too low to access the Anthropic API.",
+        response=httpx2.Response(400, request=httpx2.Request("POST", "http://x")),
+        body=None,
+    )
+    client = make_client(tmp_path, settings, RaisingModel(messages=iter([]), error=real))
+    with caplog.at_level(logging.DEBUG):
+        post(client, {"message": "hi"})
+    assert "ALERT: provider billing error" in caplog.text
+    assert (
+        "credit balance is too low" not in caplog.text.lower()
+    )  # the alert says what to do, not what the provider said
+
+
+def test_an_unexpected_error_is_a_clean_500_that_is_not_re_raised_or_logged_with_its_message(
+    tmp_path: Path, settings: Settings, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc = build_test_service(tmp_path, settings, ScriptedModel(messages=iter([])))
+
+    def boom() -> float:
+        raise ValueError("SECRET-VISITOR-TEXT")
+
+    monkeypatch.setattr(svc.ledger, "spent_today", boom)
+    client = TestClient(create_app(svc, settings), raise_server_exceptions=True)  # a re-raise would fail this test
+    with caplog.at_level(logging.DEBUG):
+        r = client.get("/v1/status", headers=AUTH)
+    assert r.status_code == 500 and r.json() == {"error": "internal", "message": "Something went wrong."}
+    assert "SECRET-VISITOR-TEXT" not in caplog.text and "ValueError" in caplog.text
+
+
+def test_the_error_message_does_not_reach_uvicorns_own_logs(tmp_path: Path, settings: Settings) -> None:
+    """Under a real uvicorn server (where Starlette's re-raise used to dump a traceback with the message)."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    svc = build_test_service(tmp_path, settings, ScriptedModel(messages=iter([])))
+
+    def boom() -> float:
+        raise ValueError("SECRET-VISITOR-TEXT")
+
+    svc.ledger.spent_today = boom  # type: ignore[method-assign]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    records: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(self.format(record))
+
+    handler = Capture()
+    config = uvicorn.Config(create_app(svc, settings), port=port, log_level="debug")  # resets uvicorn's log handlers...
+    logging.getLogger().addHandler(handler)
+    logging.getLogger("uvicorn.error").addHandler(handler)  # ...so ours must be attached AFTER it
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        r = httpx2.get(f"http://127.0.0.1:{port}/v1/status", headers=AUTH)
+        assert r.status_code == 500
+    finally:
+        server.should_exit = True
+        thread.join(5)
+        logging.getLogger().removeHandler(handler)
+        logging.getLogger("uvicorn.error").removeHandler(handler)
+    assert any("unhandled error in status" in r for r in records)  # the capture really sees the server's logs
+    assert "SECRET-VISITOR-TEXT" not in "\n".join(records)
+
+
+def test_busy_does_not_cost_the_visitor_a_rate_limited_request(tmp_path: Path, settings: Settings) -> None:
+    settings.rate_limit_per_ip = 1
+    client = make_client(tmp_path, settings, ScriptedModel(messages=iter([reply("ok")])))
+    slots = client.app.state.slots  # type: ignore[attr-defined]
+    for _ in range(settings.max_concurrent_turns):
+        slots.try_acquire()
+    assert post(client, {"message": "hi"}).status_code == 503  # busy...
+    for _ in range(settings.max_concurrent_turns):
+        slots.release()
+    assert post(client, {"message": "hi"}).status_code == 200  # ...and the single allowed request is still available
+
+
+def test_a_rate_limited_request_gives_its_slot_back(tmp_path: Path, settings: Settings) -> None:
+    settings.rate_limit_per_ip = 1
+    client = make_client(tmp_path, settings, ScriptedModel(messages=iter([reply("ok")])))
+    assert post(client, {"message": "hi"}).status_code == 200
+    assert post(client, {"message": "hi"}).status_code == 429
+    assert client.app.state.slots.active == 0  # type: ignore[attr-defined]
+
+
+def test_a_failure_to_start_the_worker_thread_releases_the_slot(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    client = make_client(tmp_path, settings, ScriptedModel(messages=iter([reply("ok")])))
+
+    real_start = threading.Thread.start
+
+    def refuse(self: threading.Thread) -> None:
+        if self.name.startswith("turn-"):  # only the service's worker; the test client needs its own threads
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    r = post(client, {"message": "hi"})
+    assert r.status_code == 503 and r.json()["error"] == "busy"
+    assert client.app.state.slots.active == 0  # type: ignore[attr-defined]
+
+
+def test_a_lost_worker_times_out_to_a_degraded_answer_but_keeps_its_slot_until_it_really_ends(
+    tmp_path: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import site_agent.api as api
+
+    monkeypatch.setattr(api, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(api, "TURN_WAIT_SECONDS", 0.1)
+    release = threading.Event()
+
+    class StuckModel(ScriptedModel):
+        def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
+            release.wait(5)
+            return super().invoke(input, config, **kwargs)
+
+    client = make_client(tmp_path, settings, StuckModel(messages=iter([reply("late")])))
+    r = post(client, {"message": "hi"})
+    events = parse_sse(r.text.replace(": keepalive\n\n", ""))
+    assert events[-1] == ("done", {"allowed": False, "degraded": True})
+    assert ": keepalive" in r.text  # a heartbeat went out while the turn was slow
+    assert client.app.state.slots.active == 1  # type: ignore[attr-defined]  # the turn is still running, still spending
+    release.set()
+    for _ in range(100):
+        if client.app.state.slots.active == 0:  # type: ignore[attr-defined]
+            break
+        import time
+
+        time.sleep(0.05)
+    assert client.app.state.slots.active == 0  # type: ignore[attr-defined]
+
+
+def test_an_empty_answer_still_yields_one_delta() -> None:
+    from site_agent.api import chunk_text
+
+    assert chunk_text("", 10) == []  # the endpoint substitutes [""] so the stream always has a delta (contract)
+
+
+def test_a_stalled_request_body_times_out_instead_of_holding_the_connection() -> None:
+    import asyncio
+
+    from site_agent.api import read_body_with_timeout
+
+    class Stalled:
+        headers: dict[str, str] = {}
+
+        async def stream(self) -> Any:
+            await asyncio.sleep(5)
+            yield b"never"
+
+    assert asyncio.run(read_body_with_timeout(Stalled(), timeout=0.05)) is None  # type: ignore[arg-type]

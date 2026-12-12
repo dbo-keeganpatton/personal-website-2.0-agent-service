@@ -20,6 +20,8 @@ def normalize_ip(raw: str | None) -> str:
     except ValueError:
         return "unknown"
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)  # ::ffff:1.2.3.4 is just 1.2.3.4 on a dual-stack socket
         return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address)
     return str(ip)
 

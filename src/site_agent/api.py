@@ -12,7 +12,8 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import wraps
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -31,6 +32,8 @@ log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 8192
 TURN_WAIT_SECONDS = 150.0  # the model client times out at 30s per call; this only guards against a lost worker
+HEARTBEAT_SECONDS = 15.0  # an SSE comment keeps proxies (Heroku drops idle streams after ~55s) from closing a slow turn
+BODY_TIMEOUT_SECONDS = 10.0
 
 
 class ChatRequest(BaseModel):
@@ -100,6 +103,29 @@ def _error(status: int, code: str, message: str, headers: dict[str, str] | None 
     )
 
 
+def guarded(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Turn any unexpected error into a clean 500 WITHOUT re-raising. Starlette re-raises after its own handler, and
+    uvicorn then logs the full traceback including the exception message, which can echo visitor text."""
+
+    @wraps(handler)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await handler(*args, **kwargs)
+        except Exception as e:
+            log.error("unhandled error in %s: %s", handler.__name__, type(e).__name__)
+            return _error(500, "internal", "Something went wrong.")
+
+    return wrapper
+
+
+async def read_body_with_timeout(request: Request, timeout: float = BODY_TIMEOUT_SECONDS) -> bytes | None:
+    """`_read_body`, but a stalled client can't hold the connection open forever. A timeout is an invalid request."""
+    try:
+        return await asyncio.wait_for(_read_body(request), timeout)
+    except TimeoutError:
+        return None
+
+
 async def _read_body(request: Request) -> bytes | None:
     """Read at most MAX_BODY_BYTES (works with or without Content-Length). None means too large."""
     declared = request.headers.get("content-length")
@@ -136,6 +162,7 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
         return {"ok": True}
 
     @app.get("/v1/status")
+    @guarded
     async def status(request: Request) -> JSONResponse:
         """Owner-only view of today's spend. Needed because the ledger resets on restart (see PLAN.md)."""
         if not authorized(request):
@@ -156,10 +183,11 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
         )
 
     @app.post("/v1/chat")
+    @guarded
     async def chat(request: Request) -> Any:
         if not authorized(request):  # checked before reading the body, so strangers can't make us parse anything
             return _error(401, "unauthorized", "Unauthorized.")
-        body = await _read_body(request)
+        body = await read_body_with_timeout(request)
         if body is None:
             return _error(400, "invalid_request", "Request too large.")
         try:
@@ -170,12 +198,14 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
         if not message or len(message) > settings.max_input_chars:
             return _error(400, "invalid_request", f"Messages must be 1 to {settings.max_input_chars} characters.")
 
-        retry = limiter.check(normalize_ip(request.headers.get("x-client-ip")))
-        if retry is not None:
-            wait = str(int(retry) + 1)
-            return _error(429, "rate_limited", "Too many messages. Please try again later.", {"Retry-After": wait})
+        # Busy is checked first so a "busy" answer doesn't cost the visitor one of their rate-limited requests.
         if not slots.try_acquire():
             return _error(503, "busy", "The assistant is busy. Please try again in a moment.", {"Retry-After": "5"})
+        retry = limiter.check(normalize_ip(request.headers.get("x-client-ip")))
+        if retry is not None:
+            slots.release()
+            wait = str(int(retry) + 1)
+            return _error(429, "rate_limited", "Too many messages. Please try again later.", {"Retry-After": wait})
 
         verified = tokens.verify(req.session)
         if verified is not None and req.session is not None:
@@ -186,8 +216,14 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
+        def deliver(item: tuple[str, Any]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:  # the event loop is closing (shutdown): nobody is listening any more
+                pass
+
         def notify(stage: str) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, ("status", stage))
+            deliver(("status", stage))
 
         def work() -> None:
             began = time.monotonic()
@@ -203,23 +239,33 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
                 "chat request_id=%s outcome=%s allowed=%s degraded=%s cost_usd=%.5f ms=%d",
                 *(request_id, loggable_outcome(result), result.allowed, result.degraded, result.cost_usd, elapsed_ms),
             )
-            loop.call_soon_threadsafe(queue.put_nowait, ("result", result))
+            deliver(("result", result))
 
-        threading.Thread(target=work, daemon=True, name=f"turn-{request_id}").start()
+        try:
+            threading.Thread(target=work, daemon=True, name=f"turn-{request_id}").start()
+        except RuntimeError:  # the OS refused a thread: give the slot back instead of leaking it
+            slots.release()
+            log.error("could not start a worker thread")
+            return _error(503, "busy", "The assistant is busy. Please try again in a moment.", {"Retry-After": "5"})
 
         async def events() -> AsyncIterator[bytes]:
             result: Result
+            waited = 0.0
             while True:
                 try:
-                    kind, payload = await asyncio.wait_for(queue.get(), TURN_WAIT_SECONDS)
+                    kind, payload = await asyncio.wait_for(queue.get(), HEARTBEAT_SECONDS)
                 except TimeoutError:
-                    result = Result(UNAVAILABLE_MESSAGE, False, "timeout", 0.0, degraded=True)
-                    break
+                    waited += HEARTBEAT_SECONDS
+                    if waited >= TURN_WAIT_SECONDS:
+                        result = Result(UNAVAILABLE_MESSAGE, False, "timeout", 0.0, degraded=True)
+                        break
+                    yield b": keepalive\n\n"  # an SSE comment: clients ignore it, proxies see traffic
+                    continue
                 if kind == "result":
                     result = payload
                     break
                 yield sse("status", {"stage": payload})
-            for piece in chunk_text(result.answer, settings.stream_chunk_chars):
+            for piece in chunk_text(result.answer, settings.stream_chunk_chars) or [""]:  # always at least one delta
                 yield sse("delta", {"text": piece})
                 if settings.stream_delay_seconds:
                     await asyncio.sleep(settings.stream_delay_seconds)
