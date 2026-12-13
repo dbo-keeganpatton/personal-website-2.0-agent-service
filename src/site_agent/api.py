@@ -164,7 +164,7 @@ def create_app(service: ChatService, settings: Settings, *, validate: bool = Tru
     @app.get("/v1/status")
     @guarded
     async def status(request: Request) -> JSONResponse:
-        """Owner-only view of today's spend. Needed because the ledger resets on restart (see PLAN.md)."""
+        """Owner-only view of today's spend. Lets the owner watch spend without the Console."""
         if not authorized(request):
             return _error(401, "unauthorized", "Unauthorized.")
         try:

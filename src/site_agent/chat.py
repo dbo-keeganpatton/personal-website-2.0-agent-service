@@ -32,7 +32,7 @@ from site_agent.resilience import (
     trip_seconds,
 )
 from site_agent.retrieval import build_retriever
-from site_agent.store import Ledger, Reservation, Sessions, StoreError, valid_session_id
+from site_agent.store import Ledger, LedgerLike, PostgresLedger, Reservation, Sessions, StoreError, valid_session_id
 from site_agent.tools import build_tools
 
 log = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ class ChatService:
         self,
         graph: CompiledStateGraph,
         settings: Settings,
-        ledger: Ledger,
+        ledger: LedgerLike,
         sessions: Sessions,
         checkpointer: BaseCheckpointSaver | None = None,
         breaker: CircuitBreaker | None = None,
@@ -202,10 +202,15 @@ def build_service(settings: Settings, clock: Callable[[], float] | None = None) 
         checkpointer=checkpointer,
     )
     kwargs = {"clock": clock} if clock else {}
+    ledger: LedgerLike = (
+        PostgresLedger(settings.database_url, **kwargs)
+        if settings.database_url
+        else Ledger(data / "budget.sqlite", **kwargs)
+    )
     return ChatService(
         graph,
         settings,
-        Ledger(data / "budget.sqlite", **kwargs),
+        ledger,
         Sessions(data / "budget.sqlite", **kwargs),
         checkpointer,
     )

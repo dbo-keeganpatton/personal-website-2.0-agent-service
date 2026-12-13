@@ -53,8 +53,8 @@ service has the authoritative per-IP limit, the concurrency cap, signed sessions
 - **The widget has never been used in a real browser or with a screen reader.** Only its SSE parser, the route (with curl against a
   mock and against the real service), `npm run lint` and `npm run build` were exercised.
 - Memory and latency under real concurrent traffic; Heroku's actual limits and behaviour.
-- **The budget is not a hard cap on Heroku** (the ledger resets on restart; on Eco, about every 30 idle minutes). Only the prepaid
-  balance is. See `docs/deploy.md` before setting `AGENT_SERVICE_URL` on the site.
+- **The budget is a real daily cap only with Postgres** (`DATABASE_URL`, added after this phase; tested locally, not on Heroku). Without it
+  the ledger resets on restart. The prepaid balance is the only hard limit. See `docs/deploy.md` before setting `AGENT_SERVICE_URL` on the site.
 
 ## Running it locally
 ```bash

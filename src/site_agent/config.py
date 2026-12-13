@@ -23,7 +23,9 @@ class Settings(BaseSettings):
     session_ttl_hours: float = 24.0
     max_sessions: int = 500  # caps stored conversations (disk growth / abuse)
     max_turns_per_session: int = Field(default=40, ge=1)  # caps one conversation's stored checkpoints
-    data_dir: str = "data"  # SQLite files: budget ledger, sessions, checkpoints
+    data_dir: str = "data"  # SQLite files: sessions, checkpoints, and the budget ledger unless DATABASE_URL is set
+    # Postgres URL for the budget ledger (Heroku sets DATABASE_URL). Empty: use SQLite under data_dir.
+    database_url: str = Field(default="", validation_alias="DATABASE_URL", repr=False)
     breaker_seconds: float = 300.0  # how long to stop calling the provider after a billing/auth error
     # --- web service (phase 5)
     service_api_key: str = ""  # shared secret the site's /api/chat route sends as a Bearer token (>= 32 chars to serve)

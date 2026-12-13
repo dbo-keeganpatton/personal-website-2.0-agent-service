@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
+import psycopg
+
 log = logging.getLogger(__name__)
 
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -43,6 +45,14 @@ class Reservation:
 
     day: str
     amount: float
+
+
+class LedgerLike(Protocol):
+    """What the chat service needs from a budget ledger (SQLite for local use, Postgres on Heroku)."""
+
+    def spent_today(self) -> float: ...
+    def reserve(self, amount: float, cap: float) -> Reservation | None: ...
+    def settle(self, reservation: Reservation, actual: float) -> None: ...
 
 
 class Ledger:
@@ -105,6 +115,66 @@ class Ledger:
                 db.execute("COMMIT")
         except (sqlite3.Error, OSError) as e:
             raise StoreError(f"budget settle failed: {e}") from e
+
+
+class PostgresLedger:
+    # Errors are re-raised `from None` on purpose: driver messages can echo the host, user or DSN into logs.
+    """Same contract as `Ledger`, but stored in Postgres so the daily cap survives dyno restarts.
+
+    Each call opens a short-lived connection (like the SQLite ledger); traffic here is a few calls per chat turn.
+    `reserve` is a single atomic statement, so concurrent requests (even from several dynos) cannot both pass the cap.
+    """
+
+    def __init__(self, url: str, clock: Callable[[], float] = time.time) -> None:
+        self.url, self.clock = url, clock
+        try:
+            with self._connect() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, usd DOUBLE PRECISION NOT NULL)")
+        except (psycopg.Error, OSError) as e:
+            raise StoreError(f"cannot open budget ledger: {type(e).__name__}") from None
+
+    def _connect(self) -> psycopg.Connection:
+        # Used as `with`: commits on success, rolls back on error, closes. Timeouts stop a stall holding a turn.
+        return psycopg.connect(self.url, connect_timeout=5, options="-c statement_timeout=5000")
+
+    def _day(self) -> str:
+        return datetime.fromtimestamp(self.clock(), UTC).strftime("%Y-%m-%d")
+
+    def spent_today(self) -> float:
+        try:
+            with self._connect() as db:
+                row = db.execute("SELECT usd FROM spend WHERE day = %s", (self._day(),)).fetchone()
+            return float(row[0]) if row else 0.0
+        except (psycopg.Error, OSError) as e:
+            raise StoreError(type(e).__name__) from None
+
+    def reserve(self, amount: float, cap: float) -> Reservation | None:
+        day = self._day()
+        if amount > cap:
+            return None  # the upsert's cap check only applies to an existing row, so check a fresh day here
+        try:
+            with self._connect() as db:
+                row = db.execute(
+                    "INSERT INTO spend (day, usd) VALUES (%s, %s) ON CONFLICT (day) "
+                    "DO UPDATE SET usd = spend.usd + EXCLUDED.usd WHERE spend.usd + EXCLUDED.usd <= %s "
+                    "RETURNING usd",
+                    (day, amount, cap),
+                ).fetchone()
+            return Reservation(day, amount) if row else None
+        except (psycopg.Error, OSError) as e:
+            raise StoreError(f"budget reserve failed: {type(e).__name__}") from None
+
+    def settle(self, reservation: Reservation, actual: float) -> None:
+        delta = actual - reservation.amount
+        try:
+            with self._connect() as db:
+                db.execute(
+                    "INSERT INTO spend (day, usd) VALUES (%s, %s) ON CONFLICT (day) "
+                    "DO UPDATE SET usd = GREATEST(0, spend.usd + %s)",
+                    (reservation.day, max(0.0, delta), delta),
+                )
+        except (psycopg.Error, OSError) as e:
+            raise StoreError(f"budget settle failed: {type(e).__name__}") from None
 
 
 class ThreadDeleter(Protocol):

@@ -20,7 +20,7 @@ WORKDIR /app
 COPY --from=builder /app/.venv ./.venv
 COPY --from=builder /app/.cache ./.cache
 COPY knowledge ./knowledge
-# DATA_DIR is the SQLite ledger/sessions/checkpoints. Heroku's filesystem is ephemeral, so it resets on every restart (see docs/deploy.md).
+# DATA_DIR holds sessions/checkpoints (ephemeral on Heroku: reset on restart). The budget ledger uses Postgres via DATABASE_URL (see docs/deploy.md).
 # RETRIEVER=bm25 idles around 140 MB; hybrid idles around 400 MB (measured), too tight for a 512 MB dyno.
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/tmp/site-agent RETRIEVER=bm25 HF_HUB_OFFLINE=1
