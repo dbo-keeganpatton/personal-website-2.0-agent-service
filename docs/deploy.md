@@ -1,9 +1,7 @@
 # Deploying the agent service (Heroku, container stack)
 
-**Status: deployed 2026-12-13 (the notes below date from before that).** I could not build the image (no Docker on the dev machine) and the deploy workflow has never
-executed. What *was* verified: the Dockerfile and workflows pass `hadolint` / `actionlint`; the exact `uv sync --frozen --no-dev
---no-editable` install boots from a clean directory; the service passes its tests and a real-model smoke test locally.
-Treat the first deploy as the real test and watch `heroku logs --tail`.
+**Status: deployed 2026-12-13** via the manual `deploy` workflow (Basic dyno + Heroku Postgres). Verified live: `/healthz`, the 401 without
+a key, a real chat, and that the spend ledger survives `heroku restart`. Watch `heroku logs --tail` after changes.
 
 ## Persistence: Postgres for the budget, SQLite (ephemeral) for the rest
 The **daily budget ledger lives in Heroku Postgres** when `DATABASE_URL` is set (Heroku sets it when you attach the add-on), so the
@@ -71,7 +69,6 @@ heroku config:set --app <your-agent-app-name> \
 ## Not verified / open
 - The Postgres ledger is tested against a local Postgres 17 only (CI does not run them: they skip without `TEST_DATABASE_URL`) (`TEST_DATABASE_URL=... uv run pytest tests/test_store_postgres.py`, a throwaway DB: the tests empty its `spend` table), not against Heroku Postgres (TLS, plan limits, connection limits).
 - Each ledger call opens a new connection (no pool): fine at this traffic, but it adds latency per turn and counts against the plan's connection limit.
-- The image build and the deploy workflow (`npm install --global heroku` for the CLI, the registry push/release steps).
 - Whether `onnxruntime` needs any extra shared library (e.g. `libgomp1`) in the slim image (only matters for `RETRIEVER=hybrid`;
   the bake step is non-fatal, so this would show up as a build warning, then a startup fallback to BM25).
 - Base images are referenced by tag, not digest.
