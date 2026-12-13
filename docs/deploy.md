@@ -1,6 +1,6 @@
 # Deploying the agent service (Heroku, container stack)
 
-**Nothing here has been run.** I could not build the image (no Docker on the dev machine) and the deploy workflow has never
+**Status: deployed 2026-12-13 (the notes below date from before that).** I could not build the image (no Docker on the dev machine) and the deploy workflow has never
 executed. What *was* verified: the Dockerfile and workflows pass `hadolint` / `actionlint`; the exact `uv sync --frozen --no-dev
 --no-editable` install boots from a clean directory; the service passes its tests and a real-model smoke test locally.
 Treat the first deploy as the real test and watch `heroku logs --tail`.

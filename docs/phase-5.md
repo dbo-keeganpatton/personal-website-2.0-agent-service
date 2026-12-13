@@ -1,8 +1,8 @@
 # Phase 5: the web service, the widget, and deployment
 
 Code: `api.py`, `server.py`, `auth.py`, `limits.py` (+ stage streaming in `agent.py`), `Dockerfile`, `.github/workflows/`.
-Wire format: `docs/api-contract.md`. Deploying: `docs/deploy.md`. The site half lives on the unpushed branch `feature/chat-agent`
-in `personal-website-2.0`.
+Wire format: `docs/api-contract.md`. Deploying: `docs/deploy.md`. The site half is in `personal-website-2.0` (PR #21, merged).
+**Deployed 2026-12-13** (Basic dyno + Postgres); the first deploy worked and the ledger was confirmed to survive a restart.
 
 ## Architecture
 `browser -> site route /api/chat -> agent service /v1/chat -> ChatService -> graph`. The browser never learns the service URL or key.
@@ -48,7 +48,7 @@ service has the authoritative per-IP limit, the concurrency cap, signed sessions
   markdown processing on every blog request. It now stays static and checks a same-origin probe in the browser.
 
 ## Not verified (read this)
-- **No Docker here.** The image has not been built; the Dockerfile and workflows pass `hadolint`/`actionlint`, and the exact install
+- **(Historical, from before the first deploy.)** No Docker here; the image had not been built; the Dockerfile and workflows pass `hadolint`/`actionlint`, and the exact install
   (`uv sync --frozen --no-dev --no-editable`) boots from a clean directory. The deploy workflow has never run.
 - **The widget has never been used in a real browser or with a screen reader.** Only its SSE parser, the route (with curl against a
   mock and against the real service), `npm run lint` and `npm run build` were exercised.

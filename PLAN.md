@@ -55,4 +55,4 @@ Only the chatbot may ever be affected by agent/billing failures; the rest of the
 - [x] Phase 2 (docs/phase-2.md). Open: graceful degradation on provider errors (phase 4/5)
 - [x] Phase 3 (docs/phase-3.md). Open: index baking in phase 5
 - [x] Phase 4 (docs/phase-4.md). Open before deploy: persistent ledger (Postgres), per-IP limits, concurrency limit (done in phase 5), prices (done)
-- [~] Phase 5 (docs/phase-5.md): service, Docker, CI, deploy docs done and tested locally; site widget on branch `feature/chat-agent` (unpushed, no PR yet); NOT deployed. Budget ledger now in Postgres when `DATABASE_URL` is set; decided: Eco dyno, `DAILY_BUDGET_USD=0.50`. Open: real-browser check, first deploy.
+- [x] Phase 5 (docs/phase-5.md): DEPLOYED 2026-12-13. Agent service on Heroku (container stack, **Basic** dyno, Heroku Postgres for the budget ledger, `DAILY_BUDGET_USD=0.50`); widget live on the site (PR #21 merged). Verified: healthz, auth 401, real chat, ledger survives a restart. Open: screen-reader/mobile check, watch real spend, optionally move to Eco.
