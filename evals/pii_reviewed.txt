@@ -17,3 +17,7 @@ posts/honda-afford.md | income/salary | what I paid
 
 # Owner decision: the "about $300 to my name" anecdote (a public blog post) is fine to keep and for the agent to repeat.
 posts/honda-afford.md | dollar amount | $300
+
+# Project write-ups: "cost" of an LLM turn and "raise the number" (a test score). Not about anyone's pay.
+projects/ai-site-assistant.md | income/salary | then settled to the real cost
+projects/game-development-factory.md | income/salary | to raise the number
